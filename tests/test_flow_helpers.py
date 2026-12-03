@@ -94,7 +94,7 @@ def test_manual_mapping_reads_unknown_keys_and_round_trips() -> None:
     s = state({"data": items, "other": [1, 2], "note": "x"})
     assert list_attributes(s.attributes) == ["data"]
     assert detect_price_sensor(s, NOW, AMS)[1] in MAPPABLE_ERRORS
-    adapter = manual_adapter({"attribute": "data", "start_key": " ts ", "price_key": "eur", "unit": "EUR/kWh"})
+    adapter = manual_adapter({"attribute": "data", "start_key": " ts ", "price_key": "eur", "unit": "eur_kwh"})
     detection, error = detect_price_sensor(s, NOW, AMS, adapter)
     assert error is None and detection is not None
     # What the flow stores is exactly what the runtime reads.

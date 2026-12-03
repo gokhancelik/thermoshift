@@ -118,10 +118,10 @@ if HAS_HA_FIXTURES:
         result = await start(hass)
         result = await hass.config_entries.flow.async_configure(result["flow_id"], {"price_entity": CUSTOM})
         assert result["step_id"] == "price_manual"
-        bad = {"attribute": "data", "start_key": "nope", "price_key": "eur", "unit": "EUR/kWh"}
+        bad = {"attribute": "data", "start_key": "nope", "price_key": "eur", "unit": "eur_kwh"}
         result = await hass.config_entries.flow.async_configure(result["flow_id"], bad)
         assert result["step_id"] == "price_manual" and result["errors"]
-        good = {"attribute": "data", "start_key": "ts", "price_key": "eur", "unit": "EUR/kWh"}
+        good = {"attribute": "data", "start_key": "ts", "price_key": "eur", "unit": "eur_kwh"}
         result = await hass.config_entries.flow.async_configure(result["flow_id"], good)
         assert result["step_id"] == "price_confirm"
         assert result["description_placeholders"]["adapter"] == "generic_list"
@@ -212,7 +212,7 @@ if HAS_HA_FIXTURES:
         result = await hass.config_entries.options.async_configure(result["flow_id"], {"price_entity": CUSTOM})
         assert result["step_id"] == "price_manual"
         result = await hass.config_entries.options.async_configure(
-            result["flow_id"], {"attribute": "data", "start_key": "ts", "price_key": "eur", "unit": "EUR/kWh"}
+            result["flow_id"], {"attribute": "data", "start_key": "ts", "price_key": "eur", "unit": "eur_kwh"}
         )
         result = await hass.config_entries.options.async_configure(result["flow_id"], {})
         assert result["type"] is FlowResultType.CREATE_ENTRY

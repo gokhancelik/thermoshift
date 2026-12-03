@@ -35,6 +35,7 @@ from .flow_helpers import (
     DEFAULT_MIN_TEMP,
     MAPPABLE_ERRORS,
     UNIT_AUTO,
+    UNIT_OPTIONS,
     detect_price_sensor,
     list_attributes,
     manual_adapter,
@@ -46,7 +47,6 @@ from .flow_helpers import (
     zone_label,
 )
 from .price_source import Detection
-from .price_source.units import SUPPORTED_UNITS
 from .settings import (
     CONF_BACKUP_HEATER_ENTITY,
     CONF_CLIMATE_ENTITY,
@@ -207,7 +207,7 @@ class _Steps:
                 vol.Required("start_key"): selector.TextSelector(),
                 vol.Optional("end_key"): selector.TextSelector(),
                 vol.Required("price_key"): selector.TextSelector(),
-                vol.Required("unit", default=UNIT_AUTO): _select([UNIT_AUTO, *SUPPORTED_UNITS], "unit"),
+                vol.Required("unit", default=UNIT_AUTO): _select([UNIT_AUTO, *UNIT_OPTIONS], "unit"),
             }
         )
         return self.async_show_form(  # type: ignore[attr-defined, no-any-return]

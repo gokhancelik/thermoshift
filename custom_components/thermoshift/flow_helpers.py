@@ -43,6 +43,8 @@ PRICE_ERRORS = frozenset(
 )
 STALE_PRICES = "stale_prices"
 UNIT_AUTO = "auto"
+# Form option (translation-key safe) -> unit understood by the price adapters.
+UNIT_OPTIONS = {"eur_kwh": "EUR/kWh", "eur_mwh": "EUR/MWh", "ct_kwh": "ct/kWh"}
 
 DEFAULT_MIN_TEMP = 17.0
 DEFAULT_MAX_PREHEAT_DELTA = 1.5
@@ -101,13 +103,13 @@ def list_attributes(attributes: Mapping[str, Any]) -> list[str]:
 
 def manual_adapter(user_input: Mapping[str, Any]) -> GenericListAdapter:
     """Generic-list adapter from the manual mapping form."""
-    unit = user_input.get("unit")
+    unit = UNIT_OPTIONS.get(user_input.get("unit") or UNIT_AUTO)
     return GenericListAdapter(
         attributes=(user_input["attribute"],),
         start_key=user_input["start_key"].strip(),
         end_key=(user_input.get("end_key") or "").strip() or None,
         price_key=user_input["price_key"].strip(),
-        unit=None if unit in (None, "", UNIT_AUTO) else unit,
+        unit=unit,
     )
 
 

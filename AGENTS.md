@@ -88,6 +88,15 @@ ends with green tests and is shippable on its own.
 - `settings.py` parses entry data + options (options win); `comfort.py`
   turns a `schedule.get_schedule` response into comfort windows for whole
   local days.
+- `config_flow.py` (HA glue) + `flow_helpers.py` (pure): setup = price
+  sensor (detected with the HA time zone for naive times; preview; manual
+  mapping when the sensor has list attributes but isn't recognised) ->
+  optional inputs -> zones. A zone must have a single `temperature` target
+  and may not be used by another entry. The options flow (menu: planner,
+  inputs, price, add/edit/remove zones) stores the full config in
+  `entry.options`; saving reloads, and zones removed from the config are
+  restored once from their stored memory. Select option values must be
+  translation-key safe (`[a-z0-9_-]`; hassfest checks).
 - CI runs the tests and hassfest/HACS validation on every branch push;
   HA-harness tests only run there.
 

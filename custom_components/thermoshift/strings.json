@@ -235,9 +235,9 @@
     "unit": {
       "options": {
         "auto": "From the sensor",
-        "EUR/kWh": "EUR/kWh",
-        "EUR/MWh": "EUR/MWh",
-        "ct/kWh": "ct/kWh"
+        "eur_kwh": "EUR/kWh",
+        "eur_mwh": "EUR/MWh",
+        "ct_kwh": "ct/kWh"
       }
     },
     "recovery_interval": {
