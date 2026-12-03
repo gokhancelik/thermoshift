@@ -88,7 +88,24 @@ ends with green tests and is shippable on its own.
 - `settings.py` parses entry data + options (options win); `comfort.py`
   turns a `schedule.get_schedule` response into comfort windows for whole
   local days.
-- CI runs the tests on every branch push; HA-harness tests only run there.
+- `config_flow.py` (HA glue) + `flow_helpers.py` (pure): setup = price
+  sensor (detected with the HA time zone for naive times; preview; manual
+  mapping when the sensor has list attributes but isn't recognised) ->
+  optional inputs -> zones. Setup refuses non-°C instances (all settings are
+  °C). Hard zone errors: duplicate, used by another entry, missing entity.
+  Heuristic warnings (offline, off, no single target, target outside
+  5-30 °C or max above 40 °C, i.e. maybe a heat-pump curve/flow control)
+  need an explicit "add anyway" (`zone_confirm`); editing a zone without
+  changing its thermostat skips them. The options flow (menu: planner,
+  inputs, price, add/edit/remove zones) stores the full config in
+  `entry.options` (a cleared optional input is stored as `None`, so
+  `entry.data` can't bring it back); saving reloads. Zones removed from the
+  config are restored from their stored memory (`removed` in the Store),
+  retried every 5 min while offline/off or failing, dropped once restored,
+  no longer ours, controlled by another entry, or after 24 h. Select option values must be
+  translation-key safe (`[a-z0-9_-]`; hassfest checks).
+- CI runs the tests and hassfest/HACS validation on every branch push;
+  HA-harness tests only run there.
 
 ## Design rules
 

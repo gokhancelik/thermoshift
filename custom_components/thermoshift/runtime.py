@@ -44,7 +44,7 @@ from .controller import ThermostatView, ZoneController, ZoneDecision, ZoneMemory
 from .persistence import deserialize_days, serialize_days
 from .planner import DayDecisions, PeakSetbackPlanner, Plan, PlanRequest, Window
 from .price_source import PriceAdapter, PriceSlot, PriceSourceError, build_adapter, read_slots
-from .settings import EntryConfig, ZoneConfig, parse_entry
+from .settings import CONF_CLIMATE_ENTITY, CONF_ZONES, EntryConfig, ZoneConfig, parse_entry
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -58,6 +58,7 @@ ISSUE_DELAY = timedelta(minutes=15)  # tolerate short outages (restarts)
 COMFORT_DAYS = 3  # yesterday, today, tomorrow (whole days, see AGENTS.md)
 SERVICE_TIMEOUT = 30  # seconds
 RETRY_DELAY = timedelta(minutes=5)  # after a failed write
+REMOVED_ZONE_EXPIRY = timedelta(hours=24)  # give up restoring a removed zone
 # Thermostat attributes that matter to the controller (others, like the
 # current temperature, change constantly and don't need a new cycle).
 RELEVANT_CLIMATE_ATTRS = (ATTR_TEMPERATURE, "min_temp", "max_temp", "target_temp_step", "preset_mode")
@@ -125,6 +126,9 @@ class ThermoshiftRuntime:
         self._lock = asyncio.Lock()
         self._unsubs: list[Any] = []
         self._stopped = False
+        # Zones removed from the config that may still show our setpoint:
+        # restored (retried every cycle until done or expired), then forgotten.
+        self._removed: dict[str, tuple[ZoneMemory, datetime]] = {}
 
     @property
     def tz(self) -> tzinfo:
@@ -230,6 +234,8 @@ class ThermoshiftRuntime:
         persisted enabled switch."""
         now = dt_util.utcnow()
         enabled = self.enabled and not restore
+        if self._removed:
+            await self._async_release_removed_zones(now)
         if enabled:
             await self._async_replan(now)
         step = self.plan.step_at(now) if self.plan else None
@@ -240,6 +246,65 @@ class ThermoshiftRuntime:
                 await self._async_update_zone(zone, step, now, enabled=enabled, restore=restore)
             except Exception:  # one broken zone must not stop the others
                 _LOGGER.exception("Updating %s failed", zone.climate_entity)
+
+    async def _async_release_removed_zones(self, now: datetime) -> None:
+        """Zones removed in the options: put them back on their own setpoint.
+
+        Kept (and persisted) while the thermostat is unavailable, off/away
+        with our value, or the write fails; dropped once restored, once it no
+        longer shows our value, or after ``REMOVED_ZONE_EXPIRY``.
+        """
+        controlled_elsewhere = self._zones_of_other_entries()
+        for entity_id, (memory, since) in list(self._removed.items()):
+            if now - since >= REMOVED_ZONE_EXPIRY or entity_id in controlled_elsewhere:
+                del self._removed[entity_id]  # expired, or another entry controls it now
+                continue
+            retry_at = self._retry_at.get(entity_id)
+            if retry_at is not None and now < retry_at:
+                continue
+            try:
+                if await self._async_release_zone(entity_id, memory, now):
+                    del self._removed[entity_id]
+            except Exception:
+                _LOGGER.exception("Restoring removed zone %s failed", entity_id)
+
+    def _zones_of_other_entries(self) -> set[str]:
+        used: set[str] = set()
+        for entry in self.hass.config_entries.async_entries(DOMAIN):
+            if entry.entry_id == self.entry.entry_id:
+                continue
+            for zone in {**entry.data, **entry.options}.get(CONF_ZONES) or []:
+                if isinstance(zone, dict) and zone.get(CONF_CLIMATE_ENTITY):
+                    used.add(zone[CONF_CLIMATE_ENTITY])  # raw read: a broken entry can't stop us
+        return used
+
+    async def _async_release_zone(self, entity_id: str, memory: ZoneMemory, now: datetime) -> bool:
+        """One restore attempt; True when there is nothing left to do.
+
+        Works on a copy of the stored memory, so a failed attempt never
+        changes what "our value" is.
+        """
+        view = thermostat_view(self.hass.states.get(entity_id), None)
+        if not view.available or view.target is None:
+            return False  # try again later
+        controller = ZoneController(memory=ZoneMemory.from_dict(memory.to_dict()))
+        if view.active:
+            value = controller.evaluate(view, None, now, enabled=False).write
+        else:
+            value = controller.restore_value(view)
+            if value is None:
+                ours = memory.last_written is not None and any(
+                    v is not None and abs(view.target - v) < 0.01
+                    for v in (memory.last_written, memory.write_from)
+                )
+                return not ours  # off / away still showing our value: wait
+        if value is None:
+            return True  # back on its own setpoint already
+        if await self._async_write(entity_id, value):
+            self._retry_at.pop(entity_id, None)
+            return True
+        self._retry_at[entity_id] = now + RETRY_DELAY
+        return False
 
     async def _async_replan(self, now: datetime) -> None:
         prices = self._read_prices(now)
@@ -365,6 +430,10 @@ class ThermoshiftRuntime:
             "planner_key": self.config.planner_key,
             "days": serialize_days(self._days or {}),
             "zones": {eid: c.memory.to_dict() for eid, c in self.zones.items()},
+            "removed": {
+                eid: {"memory": memory.to_dict(), "since": since.isoformat()}
+                for eid, (memory, since) in self._removed.items()
+            },
         }
 
     async def _async_load(self) -> None:
@@ -373,8 +442,22 @@ class ThermoshiftRuntime:
         if data.get("planner_key") == self.config.planner_key:
             self._days = deserialize_days(data.get("days"))  # options unchanged
         for entity_id, raw in (data.get("zones") or {}).items():
+            try:
+                memory = ZoneMemory.from_dict(raw)
+            except (AttributeError, TypeError, ValueError):
+                _LOGGER.warning("Ignoring corrupt stored state for %s", entity_id)
+                continue
             if entity_id in self.zones:
-                try:
-                    self.zones[entity_id].memory = ZoneMemory.from_dict(raw)
-                except (AttributeError, TypeError, ValueError):
-                    _LOGGER.warning("Ignoring corrupt stored state for %s", entity_id)
+                self.zones[entity_id].memory = memory
+            elif memory.last_written is not None:
+                self._removed[entity_id] = (memory, dt_util.utcnow())
+        for entity_id, raw in (data.get("removed") or {}).items():
+            if entity_id in self.zones or entity_id in self._removed:
+                continue  # added back as a zone
+            try:
+                self._removed[entity_id] = (
+                    ZoneMemory.from_dict(raw["memory"]),
+                    datetime.fromisoformat(raw["since"]),
+                )
+            except (KeyError, AttributeError, TypeError, ValueError):
+                _LOGGER.warning("Ignoring corrupt stored state for removed zone %s", entity_id)

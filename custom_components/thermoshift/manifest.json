@@ -1,9 +1,16 @@
 {
   "domain": "thermoshift",
   "name": "Thermoshift",
-  "codeowners": ["@gokhancelik"],
+  "after_dependencies": [
+    "schedule"
+  ],
+  "codeowners": [
+    "@gokhancelik"
+  ],
   "config_flow": true,
-  "dependencies": ["weather"],
+  "dependencies": [
+    "weather"
+  ],
   "documentation": "https://github.com/gokhancelik/thermoshift",
   "integration_type": "service",
   "iot_class": "calculated",
