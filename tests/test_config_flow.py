@@ -45,7 +45,8 @@ if HAS_HA_FIXTURES:
         hass.states.async_set(CUSTOM, "0.47", {"data": hourly("ts", "eur", end=False)})
         for entity_id in (LIVING, STUDY):
             hass.states.async_set(entity_id, "heat", {"temperature": 21.0, "target_temp_step": 0.5})
-        hass.states.async_set("climate.heat_pump", "heat", {"target_temp_low": 18, "target_temp_high": 24})
+        hass.states.async_set("climate.range_only", "heat_cool", {"target_temp_low": 18, "target_temp_high": 24})
+        hass.states.async_set("climate.heat_pump", "heat", {"temperature": -4, "min_temp": -10, "max_temp": 10})
         return async_mock_service(hass, "climate", "set_temperature")
 
     async def start(hass: HomeAssistant):
@@ -137,7 +138,8 @@ if HAS_HA_FIXTURES:
         MockConfigEntry(domain=DOMAIN, data={"zones": [{"climate_entity": STUDY}]}).add_to_hass(hass)
         result = await to_zone_step(hass)
         for entity_id, error in [
-            ("climate.heat_pump", "no_target_temperature"),
+            ("climate.range_only", "no_target_temperature"),
+            ("climate.heat_pump", "not_room_thermostat"),
             (STUDY, "zone_in_use"),
             ("climate.missing", "entity_not_found"),
         ]:
@@ -276,3 +278,69 @@ if HAS_HA_FIXTURES:
         await hass.async_block_till_done()
         assert (calls[-1].data["entity_id"], calls[-1].data["temperature"]) == (STUDY, 21.0)
         assert len(calls) == 3  # the living room keeps its setback, no restore
+
+    async def test_finish_after_add_another(hass: HomeAssistant, env) -> None:
+        """Review finding: ticking 'add another' made finishing impossible."""
+        result = await to_zone_step(hass)
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"climate_entity": LIVING, "add_another": True}
+        )
+        assert result["step_id"] == "zone"
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert [z["climate_entity"] for z in result["data"]["zones"]] == [LIVING]
+
+    async def test_list_without_unit_goes_to_mapping(hass: HomeAssistant, env) -> None:
+        hass.states.async_set("sensor.no_unit", "0.4", {"prices": hourly("start", "price", end=False)})
+        result = await start(hass)
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {"price_entity": "sensor.no_unit"})
+        assert result["step_id"] == "price_manual"
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"attribute": "prices", "start_key": "start", "price_key": "price", "unit": "eur_kwh"}
+        )
+        assert result["step_id"] == "price_confirm"
+
+    async def test_input_from_setup_can_be_cleared(hass: HomeAssistant, env) -> None:
+        """Review finding: entry.data brought back a cleared input."""
+        entry = MockConfigEntry(domain=DOMAIN, data={**ENTRY, "schedule_entity": "schedule.comfort"})
+        entry.add_to_hass(hass)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert entry.runtime_data.config.schedule_entity == "schedule.comfort"
+        result = await options(hass, entry, "inputs")
+        result = await hass.config_entries.options.async_configure(result["flow_id"], {})
+        await hass.async_block_till_done()
+        assert entry.runtime_data.config.schedule_entity is None
+
+    async def test_removed_zone_restored_when_back_online(hass: HomeAssistant, env, freezer) -> None:
+        """Review finding: a failed one-shot restore left the zone at the setback."""
+        calls = env
+        prices = [0.4] * 17 + [1.2, 1.3] + [0.4] * 5
+        items = []
+        for day in (3, 4):
+            for hour, price in enumerate(prices):
+                s = local(day, hour)
+                items.append({"start_iso": s.isoformat(), "end_iso": (s + timedelta(hours=1)).isoformat(), "price": price})
+        hass.states.async_set(PRICE, "1.2", {"unit_of_measurement": "EUR/kWh", "hourly_prices": items})
+        entry = MockConfigEntry(domain=DOMAIN, data=ENTRY)
+        entry.add_to_hass(hass)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        for entity_id in (LIVING, STUDY):
+            hass.states.async_set(entity_id, "heat", {"temperature": 19.0, "target_temp_step": 0.5})
+        hass.states.async_set(STUDY, "unavailable", {})
+        await hass.async_block_till_done()
+        result = await options(hass, entry, "remove_zones")
+        result = await hass.config_entries.options.async_configure(result["flow_id"], {"zones": ["1"]})
+        await hass.async_block_till_done()
+        assert all(c.data["entity_id"] != STUDY or c.data["temperature"] == 19.0 for c in calls)
+        # Still pending after another reload (persisted).
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+        hass.states.async_set(STUDY, "heat", {"temperature": 19.0, "target_temp_step": 0.5})
+        freezer.move_to(local(3, 17, 30, 5))
+        from pytest_homeassistant_custom_component.common import async_fire_time_changed
+
+        async_fire_time_changed(hass, local(3, 17, 30, 5))
+        await hass.async_block_till_done()
+        assert (calls[-1].data["entity_id"], calls[-1].data["temperature"]) == (STUDY, 21.0)

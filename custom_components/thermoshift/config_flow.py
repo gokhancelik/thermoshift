@@ -33,7 +33,8 @@ from .const import CONF_HEAT_SOURCE, DEFAULT_HEAT_SOURCE, DOMAIN, NAME
 from .flow_helpers import (
     DEFAULT_MAX_PREHEAT_DELTA,
     DEFAULT_MIN_TEMP,
-    MAPPABLE_ERRORS,
+    can_map,
+    guess_mapping,
     UNIT_AUTO,
     UNIT_OPTIONS,
     detect_price_sensor,
@@ -117,9 +118,10 @@ PLANNER_SCHEMA = vol.Schema(
 )
 
 
-def _zone_schema(*, add_another: bool) -> vol.Schema:
+def _zone_schema(*, add_another: bool, optional_climate: bool = False) -> vol.Schema:
+    climate = vol.Optional(CONF_CLIMATE_ENTITY) if optional_climate else vol.Required(CONF_CLIMATE_ENTITY)
     fields: dict[Any, Any] = {
-        vol.Required(CONF_CLIMATE_ENTITY): _entity("climate"),
+        climate: _entity("climate"),
         vol.Required(CONF_EMITTER_TYPE, default=EMITTER_RADIATORS): _select(
             [EMITTER_RADIATORS, EMITTER_UNDERFLOOR], "emitter_type"
         ),
@@ -146,10 +148,9 @@ def _used_elsewhere(hass: HomeAssistant, entry_id: str | None) -> list[str]:
 
 def _apply_inputs(config: dict[str, Any], user_input: dict[str, Any]) -> None:
     for key in INPUT_KEYS:
-        if user_input.get(key):
-            config[key] = user_input[key]
-        else:
-            config.pop(key, None)  # cleared in the form
+        # A cleared field is stored as None: options win over entry.data, so
+        # dropping the key would bring back the value chosen during setup.
+        config[key] = user_input.get(key) or None
 
 
 class _Steps:
@@ -176,7 +177,7 @@ class _Steps:
             if detection is not None:
                 self._detection = detection
                 return await self.async_step_price_confirm()
-            if error in MAPPABLE_ERRORS and state is not None and list_attributes(state.attributes):
+            if state is not None and can_map(error, state.attributes):
                 return await self.async_step_price_manual()
             errors["base"] = error or "invalid_price_data"
         suggested = {CONF_PRICE_ENTITY: self._price_entity or self._config.get(CONF_PRICE_ENTITY)}
@@ -203,7 +204,7 @@ class _Steps:
             errors["base"] = error or "invalid_price_data"
         schema = vol.Schema(
             {
-                vol.Required("attribute", default=attributes[0]): _select(attributes),
+                vol.Required("attribute"): _select(attributes),
                 vol.Required("start_key"): selector.TextSelector(),
                 vol.Optional("end_key"): selector.TextSelector(),
                 vol.Required("price_key"): selector.TextSelector(),
@@ -212,7 +213,9 @@ class _Steps:
         )
         return self.async_show_form(  # type: ignore[attr-defined, no-any-return]
             step_id="price_manual",
-            data_schema=self.add_suggested_values_to_schema(schema, user_input or {}),  # type: ignore[attr-defined]
+            data_schema=self.add_suggested_values_to_schema(  # type: ignore[attr-defined]
+                schema, user_input or guess_mapping(state.attributes)
+            ),
             errors=errors,
             description_placeholders={"entity_id": self._price_entity},
         )
@@ -233,9 +236,9 @@ class _Steps:
 
     def _zone_form(
         self, step_id: str, user_input: dict[str, Any] | None, errors: dict[str, str], *, add_another: bool,
-        suggested: dict[str, Any] | None = None,
+        suggested: dict[str, Any] | None = None, optional_climate: bool = False,
     ) -> ConfigFlowResult:
-        schema = _zone_schema(add_another=add_another)
+        schema = _zone_schema(add_another=add_another, optional_climate=optional_climate)
         values = user_input if user_input is not None else (suggested or {})
         return self.async_show_form(  # type: ignore[attr-defined, no-any-return]
             step_id=step_id,
@@ -276,20 +279,28 @@ class ThermoshiftConfigFlow(_Steps, ConfigFlow, domain=DOMAIN):
 
     async def async_step_inputs(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None:
-            _apply_inputs(self._config, user_input)
+            for key in INPUT_KEYS:
+                if user_input.get(key):
+                    self._config[key] = user_input[key]
             return await self.async_step_zone()
         return self.async_show_form(step_id="inputs", data_schema=INPUTS_SCHEMA)
 
     async def async_step_zone(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Add zones; once one exists, leaving the thermostat empty finishes."""
         errors: dict[str, str] = {}
         if user_input is not None:
+            if not user_input.get(CONF_CLIMATE_ENTITY) and self._zones:
+                return self._create()
             zone, errors = self._validate_zone(user_input, self._zones, None)
             if not errors:
                 self._zones.append(zone)
                 if user_input.get(ADD_ANOTHER):
-                    return self._zone_form("zone", None, {}, add_another=True)
-                return self.async_create_entry(title=NAME, data={**self._config, CONF_ZONES: self._zones})
-        return self._zone_form("zone", user_input, errors, add_another=True)
+                    return self._zone_form("zone", None, {}, add_another=True, optional_climate=True)
+                return self._create()
+        return self._zone_form("zone", user_input, errors, add_another=True, optional_climate=bool(self._zones))
+
+    def _create(self) -> ConfigFlowResult:
+        return self.async_create_entry(title=NAME, data={**self._config, CONF_ZONES: self._zones})
 
 
 class ThermoshiftOptionsFlow(_Steps, OptionsFlow):
@@ -402,7 +413,9 @@ class ThermoshiftOptionsFlow(_Steps, OptionsFlow):
         if user_input is not None:
             remove = {int(i) for i in user_input.get("zones", [])}
             keep = [z for i, z in enumerate(self._cfg[CONF_ZONES]) if i not in remove]
-            if not keep:
+            if not remove:
+                errors["base"] = "nothing_selected"
+            elif not keep:
                 errors["base"] = "no_zones_left"
             else:
                 self._cfg[CONF_ZONES] = keep

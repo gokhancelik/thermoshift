@@ -23,6 +23,7 @@ from .price_source import (
     StateLike,
     detect,
 )
+from .price_source.adapters.generic_list import find_layouts
 from .settings import (
     CONF_CLIMATE_ENTITY,
     CONF_EMITTER_TYPE,
@@ -36,8 +37,14 @@ from .settings import (
 )
 
 # Errors for which manual mapping may help (when the sensor has list
-# attributes): a numeric state with an unrecognised list is "current price only".
-MAPPABLE_ERRORS = frozenset({NO_PRICE_LIST, INVALID_PRICE_DATA, CURRENT_PRICE_ONLY})
+# attributes): a numeric state with an unrecognised list is "current price
+# only"; a list without a unit is "unsupported unit" (the mapping asks for one).
+MAPPABLE_ERRORS = frozenset({NO_PRICE_LIST, INVALID_PRICE_DATA, CURRENT_PRICE_ONLY, UNSUPPORTED_UNIT})
+
+# A room thermostat's target is a room temperature. Heat-pump control
+# entities (heating-curve shift around 0, flow temperature 25-60 °C) are not.
+ROOM_TARGET_RANGE = (5.0, 30.0)
+ROOM_MAX_TEMP = 40.0
 PRICE_ERRORS = frozenset(
     {CURRENT_PRICE_ONLY, INVALID_PRICE_DATA, NO_PRICE_LIST, SENSOR_UNAVAILABLE, UNSUPPORTED_UNIT}
 )
@@ -90,6 +97,28 @@ def price_preview(detection: Detection, now: datetime, tz: tzinfo) -> dict[str, 
         "min_price": f"{detection.min_price * 100:.1f}",
         "max_price": f"{detection.max_price * 100:.1f}",
     }
+
+
+def can_map(error: str | None, attributes: Mapping[str, Any]) -> bool:
+    """Whether to offer the manual mapping step for this detection error."""
+    if error not in MAPPABLE_ERRORS or not list_attributes(attributes):
+        return False
+    if error == UNSUPPORTED_UNIT:
+        return not attributes.get("unit_of_measurement")  # a wrong unit can't be mapped away
+    return True
+
+
+def guess_mapping(attributes: Mapping[str, Any]) -> dict[str, Any]:
+    """Pre-fill for the mapping form from whatever layout can be guessed."""
+    layouts = find_layouts(attributes)
+    if not layouts:
+        candidates = list_attributes(attributes)
+        return {"attribute": candidates[0]} if candidates else {}
+    layout = layouts[0]
+    guess = {"attribute": layout.attribute, "start_key": layout.start_key, "price_key": layout.price_key}
+    if layout.end_key:
+        guess["end_key"] = layout.end_key
+    return guess
 
 
 def list_attributes(attributes: Mapping[str, Any]) -> list[str]:
@@ -176,9 +205,24 @@ def zone_error(
         return "zone_in_use"  # two controllers on one thermostat would fight
     if climate_state is None:
         return "entity_not_found"
-    if "temperature" not in climate_state.attributes:
-        return "no_target_temperature"  # e.g. a heat pump's own range-only entity
+    if climate_state.state in ("unavailable", "unknown"):
+        return "climate_unavailable"
+    attributes = climate_state.attributes
+    target = _float(attributes.get("temperature"))
+    if target is None:
+        return "no_target_temperature"  # e.g. a range-only (low/high) entity
+    low, high = ROOM_TARGET_RANGE
+    max_temp = _float(attributes.get("max_temp"))
+    if not low <= target <= high or (max_temp is not None and max_temp > ROOM_MAX_TEMP):
+        return "not_room_thermostat"  # curve shift / flow temperature: never written
     return None
+
+
+def _float(value: Any) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def zone_label(zone: Mapping[str, Any], name: str | None = None) -> str:

@@ -9,6 +9,8 @@ import pytest
 
 from custom_components.thermoshift.flow_helpers import (
     MAPPABLE_ERRORS,
+    can_map,
+    guess_mapping,
     detect_price_sensor,
     list_attributes,
     manual_adapter,
@@ -104,9 +106,22 @@ def test_manual_mapping_reads_unknown_keys_and_round_trips() -> None:
 
 def test_manual_mapping_with_wrong_keys_fails_cleanly() -> None:
     s = state({"data": hourly(TODAY, 48, key_start="ts", key_price="eur")})
-    adapter = manual_adapter({"attribute": "data", "start_key": "nope", "price_key": "eur", "unit": "auto"})
-    detection, error = detect_price_sensor(s, NOW, AMS, adapter)
-    assert detection is None and error in {"invalid_price_data", "no_price_list", "unsupported_unit"}
+    adapter = manual_adapter({"attribute": "data", "start_key": "nope", "price_key": "eur", "unit": "eur_kwh"})
+    assert detect_price_sensor(s, NOW, AMS, adapter) == (None, "invalid_price_data")
+
+
+def test_list_without_unit_is_mappable_and_prefilled() -> None:
+    """Review finding: a list without a unit could never be configured."""
+    attrs = {"prices": hourly(TODAY, 48, key_start="start", key_end=None)}
+    assert detect_price_sensor(state(attrs), NOW, AMS) == (None, "unsupported_unit")
+    assert can_map("unsupported_unit", attrs)
+    assert not can_map("unsupported_unit", {**attrs, "unit_of_measurement": "USD/kWh"})
+    assert not can_map("no_price_list", {"foo": "bar"})
+    guess = guess_mapping(attrs)
+    assert guess == {"attribute": "prices", "start_key": "start", "price_key": "price"}
+    detection, error = detect_price_sensor(state(attrs), NOW, AMS, manual_adapter({**guess, "unit": "ct_kwh"}))
+    assert error is None and detection is not None
+    assert abs(detection.min_price - 0.002) < 1e-9  # ct/kWh converted
 
 
 # --- planner options ------------------------------------------------------------------------
@@ -144,7 +159,24 @@ def test_zone_from_input_and_errors() -> None:
     assert zone_error(zone, climate, [], ["climate.a"]) == "zone_in_use"
     assert zone_error(zone, None, [], []) == "entity_not_found"
     assert zone_error(zone, RawState("sensor.x", "heat", {"target_temp_low": 18}), [], []) == "no_target_temperature"
+    assert zone_error(zone, RawState("sensor.x", "unavailable", {}), [], []) == "climate_unavailable"
     assert zone_label(zone, "Study") == "Study (radiators)"
     # Parsed by the runtime settings.
     (parsed,) = parse_entry({"zones": [zone]}).zones
     assert parsed.settings.min_temp == 16.0 and parsed.window_entity is None
+
+
+@pytest.mark.parametrize(
+    ("attributes", "error"),
+    [
+        ({"temperature": -4, "min_temp": -10, "max_temp": 10, "target_temp_step": 1}, "not_room_thermostat"),  # curve shift
+        ({"temperature": 35, "min_temp": 20, "max_temp": 60}, "not_room_thermostat"),  # flow temperature
+        ({"temperature": 21, "min_temp": 5, "max_temp": 65}, "not_room_thermostat"),  # flow range
+        ({"temperature": 21, "min_temp": 5, "max_temp": 35}, None),  # generic room thermostat
+        ({"temperature": 5, "min_temp": 5, "max_temp": 25}, None),  # TRV in frost protection
+    ],
+)
+def test_heat_pump_control_entities_are_rejected(attributes: dict, error: str | None) -> None:
+    """Review finding: only room setpoints may be written."""
+    zone = zone_from_input({"climate_entity": "climate.a"})
+    assert zone_error(zone, RawState("climate.a", "heat", attributes), [], []) == error

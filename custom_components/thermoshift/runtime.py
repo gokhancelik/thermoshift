@@ -58,6 +58,7 @@ ISSUE_DELAY = timedelta(minutes=15)  # tolerate short outages (restarts)
 COMFORT_DAYS = 3  # yesterday, today, tomorrow (whole days, see AGENTS.md)
 SERVICE_TIMEOUT = 30  # seconds
 RETRY_DELAY = timedelta(minutes=5)  # after a failed write
+REMOVED_ZONE_EXPIRY = timedelta(hours=24)  # give up restoring a removed zone
 # Thermostat attributes that matter to the controller (others, like the
 # current temperature, change constantly and don't need a new cycle).
 RELEVANT_CLIMATE_ATTRS = (ATTR_TEMPERATURE, "min_temp", "max_temp", "target_temp_step", "preset_mode")
@@ -125,8 +126,9 @@ class ThermoshiftRuntime:
         self._lock = asyncio.Lock()
         self._unsubs: list[Any] = []
         self._stopped = False
-        # Stored memories of zones no longer configured: restored once on start.
-        self._removed: dict[str, ZoneMemory] = {}
+        # Zones removed from the config that may still show our setpoint:
+        # restored (retried every cycle until done or expired), then forgotten.
+        self._removed: dict[str, tuple[ZoneMemory, datetime]] = {}
 
     @property
     def tz(self) -> tzinfo:
@@ -157,8 +159,6 @@ class ThermoshiftRuntime:
             self._unsubs.append(
                 async_track_time_change(self.hass, self._handle_tick, minute=(0, 15, 30, 45), second=5)
             )
-            async with self._lock:
-                await self._async_release_removed_zones()
             await self.async_update()
         except BaseException:
             self._unsubscribe()
@@ -234,6 +234,8 @@ class ThermoshiftRuntime:
         persisted enabled switch."""
         now = dt_util.utcnow()
         enabled = self.enabled and not restore
+        if self._removed:
+            await self._async_release_removed_zones(now)
         if enabled:
             await self._async_replan(now)
         step = self.plan.step_at(now) if self.plan else None
@@ -245,22 +247,44 @@ class ThermoshiftRuntime:
             except Exception:  # one broken zone must not stop the others
                 _LOGGER.exception("Updating %s failed", zone.climate_entity)
 
-    async def _async_release_removed_zones(self) -> None:
-        """Zones removed in the options: put them back on their own setpoint."""
-        now = dt_util.utcnow()
-        for entity_id, memory in self._removed.items():
-            controller = ZoneController(memory=memory)
-            self.zones[entity_id] = controller
+    async def _async_release_removed_zones(self, now: datetime) -> None:
+        """Zones removed in the options: put them back on their own setpoint.
+
+        Kept (and persisted) while the thermostat is unavailable, off/away
+        with our value, or the write fails; dropped once restored, once it no
+        longer shows our value, or after ``REMOVED_ZONE_EXPIRY``.
+        """
+        for entity_id, (memory, since) in list(self._removed.items()):
+            if now - since >= REMOVED_ZONE_EXPIRY:
+                del self._removed[entity_id]
+                continue
             try:
-                await self._async_update_zone(
-                    ZoneConfig(climate_entity=entity_id), None, now, enabled=False, restore=True
-                )
+                if await self._async_release_zone(entity_id, memory, now):
+                    del self._removed[entity_id]
             except Exception:
                 _LOGGER.exception("Restoring removed zone %s failed", entity_id)
-            finally:
-                del self.zones[entity_id]
-                self.decisions.pop(entity_id, None)
-        self._removed.clear()
+
+    async def _async_release_zone(self, entity_id: str, memory: ZoneMemory, now: datetime) -> bool:
+        """One restore attempt; True when there is nothing left to do."""
+        view = thermostat_view(self.hass.states.get(entity_id), None)
+        if not view.available or view.target is None:
+            return False  # try again later
+        controller = ZoneController(memory=memory)
+        ours = controller.modifying and (
+            view.target == memory.last_written or view.target == memory.write_from
+        )
+        if view.active:
+            value = controller.evaluate(view, None, now, enabled=False).write
+        else:
+            value = controller.restore_value(view)
+            if value is None:
+                return not ours  # off / away still showing our value: wait
+        if value is None:
+            return True  # back on its own setpoint already
+        if await self._async_write(entity_id, value):
+            return True
+        controller.record_failed_write(value, now, previous=view.target)
+        return False
 
     async def _async_replan(self, now: datetime) -> None:
         prices = self._read_prices(now)
@@ -386,6 +410,10 @@ class ThermoshiftRuntime:
             "planner_key": self.config.planner_key,
             "days": serialize_days(self._days or {}),
             "zones": {eid: c.memory.to_dict() for eid, c in self.zones.items()},
+            "removed": {
+                eid: {"memory": memory.to_dict(), "since": since.isoformat()}
+                for eid, (memory, since) in self._removed.items()
+            },
         }
 
     async def _async_load(self) -> None:
@@ -402,4 +430,14 @@ class ThermoshiftRuntime:
             if entity_id in self.zones:
                 self.zones[entity_id].memory = memory
             elif memory.last_written is not None:
-                self._removed[entity_id] = memory
+                self._removed[entity_id] = (memory, dt_util.utcnow())
+        for entity_id, raw in (data.get("removed") or {}).items():
+            if entity_id in self.zones or entity_id in self._removed:
+                continue  # added back as a zone
+            try:
+                self._removed[entity_id] = (
+                    ZoneMemory.from_dict(raw["memory"]),
+                    datetime.fromisoformat(raw["since"]),
+                )
+            except (KeyError, AttributeError, TypeError, ValueError):
+                _LOGGER.warning("Ignoring corrupt stored state for removed zone %s", entity_id)
