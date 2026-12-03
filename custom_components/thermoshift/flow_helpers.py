@@ -197,7 +197,7 @@ def zone_error(
     zones: Iterable[Mapping[str, Any]],
     used_elsewhere: Iterable[str],
 ) -> str | None:
-    """Error key for a zone, or None. ``zones``: this entry's other zones."""
+    """Hard error for a zone, or None. ``zones``: this entry's other zones."""
     entity_id = zone[CONF_CLIMATE_ENTITY]
     if any(z[CONF_CLIMATE_ENTITY] == entity_id for z in zones):
         return "zone_duplicate"
@@ -205,8 +205,20 @@ def zone_error(
         return "zone_in_use"  # two controllers on one thermostat would fight
     if climate_state is None:
         return "entity_not_found"
+    return None
+
+
+def zone_warning(climate_state: StateLike) -> str | None:
+    """Reason to ask "add anyway?" for a thermostat, or None.
+
+    Heuristics only (a floor-sensor thermostat may allow 45 °C, a flow
+    control may sit at 28 °C), so the user decides. Celsius is assumed (the
+    flow refuses non-metric instances).
+    """
     if climate_state.state in ("unavailable", "unknown"):
         return "climate_unavailable"
+    if climate_state.state == "off":
+        return "climate_off"  # target often missing or a frost value while off
     attributes = climate_state.attributes
     target = _float(attributes.get("temperature"))
     if target is None:
@@ -214,7 +226,7 @@ def zone_error(
     low, high = ROOM_TARGET_RANGE
     max_temp = _float(attributes.get("max_temp"))
     if not low <= target <= high or (max_temp is not None and max_temp > ROOM_MAX_TEMP):
-        return "not_room_thermostat"  # curve shift / flow temperature: never written
+        return "not_room_thermostat"  # looks like a curve-shift / flow-temperature control
     return None
 
 

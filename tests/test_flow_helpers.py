@@ -20,6 +20,7 @@ from custom_components.thermoshift.flow_helpers import (
     zone_error,
     zone_from_input,
     zone_label,
+    zone_warning,
 )
 from custom_components.thermoshift.price_source import RawState, build_adapter, read_slots
 from custom_components.thermoshift.settings import parse_entry
@@ -158,8 +159,10 @@ def test_zone_from_input_and_errors() -> None:
     assert zone_error(zone, climate, [zone], []) == "zone_duplicate"
     assert zone_error(zone, climate, [], ["climate.a"]) == "zone_in_use"
     assert zone_error(zone, None, [], []) == "entity_not_found"
-    assert zone_error(zone, RawState("sensor.x", "heat", {"target_temp_low": 18}), [], []) == "no_target_temperature"
-    assert zone_error(zone, RawState("sensor.x", "unavailable", {}), [], []) == "climate_unavailable"
+    assert zone_warning(RawState("climate.a", "heat_cool", {"target_temp_low": 18})) == "no_target_temperature"
+    assert zone_warning(RawState("climate.a", "unavailable", {})) == "climate_unavailable"
+    assert zone_warning(RawState("climate.a", "off", {"temperature": 4.5})) == "climate_off"
+    assert zone_warning(climate) is None
     assert zone_label(zone, "Study") == "Study (radiators)"
     # Parsed by the runtime settings.
     (parsed,) = parse_entry({"zones": [zone]}).zones
@@ -176,7 +179,6 @@ def test_zone_from_input_and_errors() -> None:
         ({"temperature": 5, "min_temp": 5, "max_temp": 25}, None),  # TRV in frost protection
     ],
 )
-def test_heat_pump_control_entities_are_rejected(attributes: dict, error: str | None) -> None:
-    """Review finding: only room setpoints may be written."""
-    zone = zone_from_input({"climate_entity": "climate.a"})
-    assert zone_error(zone, RawState("climate.a", "heat", attributes), [], []) == error
+def test_heat_pump_control_entities_need_confirmation(attributes: dict, error: str | None) -> None:
+    """Review finding: only room setpoints may be written (the user confirms odd ones)."""
+    assert zone_warning(RawState("climate.a", "heat", attributes)) == error

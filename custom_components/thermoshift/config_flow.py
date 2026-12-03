@@ -25,6 +25,7 @@ from homeassistant.config_entries import (
     ConfigFlowResult,
     OptionsFlow,
 )
+from homeassistant.const import UnitOfTemperature
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import selector
 from homeassistant.util import dt as dt_util
@@ -46,7 +47,9 @@ from .flow_helpers import (
     zone_error,
     zone_from_input,
     zone_label,
+    zone_warning,
 )
+from .price_source import RawState
 from .price_source import Detection
 from .settings import (
     CONF_BACKUP_HEATER_ENTITY,
@@ -246,15 +249,59 @@ class _Steps:
             errors=errors,
         )
 
+    _pending_zone: dict[str, Any] | None = None
+    _pending_warning: str | None = None
+    _pending_add_another: bool = False
+    _zone_origin: str = "zone"
+
     def _validate_zone(
-        self, user_input: dict[str, Any], others: list[dict[str, Any]], entry_id: str | None
-    ) -> tuple[dict[str, Any], dict[str, str]]:
+        self, user_input: dict[str, Any], others: list[dict[str, Any]], entry_id: str | None,
+        *, unchanged: bool = False,
+    ) -> tuple[dict[str, Any], dict[str, str], str | None]:
+        """Shape a zone; return it with hard errors and a soft warning.
+
+        ``unchanged``: editing a zone without changing its thermostat, so its
+        current state (offline, off) doesn't matter.
+        """
         zone = zone_from_input(user_input)
-        error = zone_error(
-            zone, self.hass.states.get(zone[CONF_CLIMATE_ENTITY]), others,
-            _used_elsewhere(self.hass, entry_id),
+        entity_id = zone[CONF_CLIMATE_ENTITY]
+        state = self.hass.states.get(entity_id)
+        if unchanged:
+            state = RawState(entity_id, "heat", {"temperature": 20})  # skip state checks
+        error = zone_error(zone, state, others, _used_elsewhere(self.hass, entry_id))
+        if error or state is None:
+            return zone, {"base": error or "entity_not_found"}, None
+        return zone, {}, zone_warning(state)
+
+    async def _async_accept_zone(self, zone: dict[str, Any], add_another: bool) -> ConfigFlowResult:
+        raise NotImplementedError
+
+    async def _async_zone_checked(
+        self, zone: dict[str, Any], warning: str | None, origin: str, add_another: bool = False
+    ) -> ConfigFlowResult:
+        if warning is None:
+            return await self._async_accept_zone(zone, add_another)
+        self._pending_zone, self._pending_warning = zone, warning
+        self._pending_add_another, self._zone_origin = add_another, origin
+        return self.async_show_form(  # type: ignore[attr-defined, no-any-return]
+            step_id="zone_confirm",
+            data_schema=vol.Schema({vol.Required("confirm", default=False): selector.BooleanSelector()}),
+            errors={"base": warning},
+            description_placeholders={"entity_id": zone[CONF_CLIMATE_ENTITY]},
         )
-        return zone, ({"base": error} if error else {})
+
+    async def async_step_zone_confirm(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """The thermostat looked odd: add it anyway, or go back and pick another."""
+        zone = self._pending_zone
+        assert zone is not None
+        if user_input is not None and user_input.get("confirm"):
+            self._pending_zone = None
+            return await self._async_accept_zone(zone, self._pending_add_another)
+        origin = self._zone_origin
+        return self._zone_form(
+            origin, None, {}, add_another=origin == "zone", suggested=zone,
+            optional_climate=origin == "zone" and bool(getattr(self, "_zones", [])),
+        )
 
 
 class ThermoshiftConfigFlow(_Steps, ConfigFlow, domain=DOMAIN):
@@ -272,6 +319,9 @@ class ThermoshiftConfigFlow(_Steps, ConfigFlow, domain=DOMAIN):
         return ThermoshiftOptionsFlow()
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        if self.hass.config.units.temperature_unit != UnitOfTemperature.CELSIUS:
+            # Setback, floor and step settings are all in °C.
+            return self.async_abort(reason="celsius_only")
         return await self._async_handle_price(user_input, "user")
 
     async def _async_price_done(self) -> ConfigFlowResult:
@@ -291,13 +341,16 @@ class ThermoshiftConfigFlow(_Steps, ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             if not user_input.get(CONF_CLIMATE_ENTITY) and self._zones:
                 return self._create()
-            zone, errors = self._validate_zone(user_input, self._zones, None)
+            zone, errors, warning = self._validate_zone(user_input, self._zones, None)
             if not errors:
-                self._zones.append(zone)
-                if user_input.get(ADD_ANOTHER):
-                    return self._zone_form("zone", None, {}, add_another=True, optional_climate=True)
-                return self._create()
+                return await self._async_zone_checked(zone, warning, "zone", bool(user_input.get(ADD_ANOTHER)))
         return self._zone_form("zone", user_input, errors, add_another=True, optional_climate=bool(self._zones))
+
+    async def _async_accept_zone(self, zone: dict[str, Any], add_another: bool) -> ConfigFlowResult:
+        self._zones.append(zone)
+        if add_another:
+            return self._zone_form("zone", None, {}, add_another=True, optional_climate=True)
+        return self._create()
 
     def _create(self) -> ConfigFlowResult:
         return self.async_create_entry(title=NAME, data={**self._config, CONF_ZONES: self._zones})
@@ -375,11 +428,20 @@ class ThermoshiftOptionsFlow(_Steps, OptionsFlow):
     async def async_step_add_zone(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         errors: dict[str, str] = {}
         if user_input is not None:
-            zone, errors = self._validate_zone(user_input, self._cfg[CONF_ZONES], self.config_entry.entry_id)
+            zone, errors, warning = self._validate_zone(
+                user_input, self._cfg[CONF_ZONES], self.config_entry.entry_id
+            )
             if not errors:
-                self._cfg[CONF_ZONES].append(zone)
-                return self._save()
+                self._editing = None
+                return await self._async_zone_checked(zone, warning, "add_zone")
         return self._zone_form("add_zone", user_input, errors, add_another=False)
+
+    async def _async_accept_zone(self, zone: dict[str, Any], add_another: bool) -> ConfigFlowResult:
+        if self._editing is not None:
+            self._cfg[CONF_ZONES][self._editing] = zone
+        else:
+            self._cfg[CONF_ZONES].append(zone)
+        return self._save()
 
     async def async_step_edit_zone(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         if user_input is not None:
@@ -399,10 +461,12 @@ class ThermoshiftOptionsFlow(_Steps, OptionsFlow):
         errors: dict[str, str] = {}
         if user_input is not None:
             others = [z for i, z in enumerate(zones) if i != self._editing]
-            zone, errors = self._validate_zone(user_input, others, self.config_entry.entry_id)
+            unchanged = user_input.get(CONF_CLIMATE_ENTITY) == zones[self._editing][CONF_CLIMATE_ENTITY]
+            zone, errors, warning = self._validate_zone(
+                user_input, others, self.config_entry.entry_id, unchanged=unchanged
+            )
             if not errors:
-                zones[self._editing] = zone
-                return self._save()
+                return await self._async_zone_checked(zone, warning, "zone_settings")
         return self._zone_form(
             "zone_settings", user_input, errors, add_another=False, suggested=zones[self._editing]
         )

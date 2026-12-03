@@ -142,8 +142,6 @@ if HAS_HA_FIXTURES:
         MockConfigEntry(domain=DOMAIN, data={"zones": [{"climate_entity": STUDY}]}).add_to_hass(hass)
         result = await to_zone_step(hass)
         for entity_id, error in [
-            ("climate.range_only", "no_target_temperature"),
-            ("climate.heat_pump", "not_room_thermostat"),
             (STUDY, "zone_in_use"),
             ("climate.missing", "entity_not_found"),
         ]:
@@ -347,3 +345,86 @@ if HAS_HA_FIXTURES:
         async_fire_time_changed(hass, moment)
         await hass.async_block_till_done()
         assert (calls[-1].data["entity_id"], calls[-1].data["temperature"]) == (STUDY, 21.0)
+
+    async def test_odd_thermostat_needs_confirmation(hass: HomeAssistant, env) -> None:
+        """Heuristics warn (curve shift, flow temperature, off, offline); the user decides."""
+        result = await to_zone_step(hass)
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"climate_entity": "climate.heat_pump"}
+        )
+        assert result["step_id"] == "zone_confirm"
+        assert result["errors"] == {"base": "not_room_thermostat"}
+        # Not confirmed: back to the zone form, nothing added.
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {"confirm": False})
+        assert result["step_id"] == "zone"
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"climate_entity": "climate.range_only"}
+        )
+        assert result["errors"] == {"base": "no_target_temperature"}
+        # A floor-sensor thermostat with a high maximum: confirmed and added.
+        hass.states.async_set("climate.floor", "heat", {"temperature": 22, "max_temp": 45})
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {"confirm": False})
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"climate_entity": "climate.floor", "emitter_type": "underfloor"}
+        )
+        assert result["step_id"] == "zone_confirm"
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {"confirm": True})
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert result["data"]["zones"][0]["climate_entity"] == "climate.floor"
+
+    async def test_fahrenheit_instance_is_refused(hass: HomeAssistant) -> None:
+        from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
+
+        hass.config.units = US_CUSTOMARY_SYSTEM
+        result = await start(hass)
+        assert result["type"] is FlowResultType.ABORT and result["reason"] == "celsius_only"
+
+    async def test_edit_zone_while_thermostat_offline(hass: HomeAssistant, entry) -> None:
+        """Review finding: an offline/off thermostat blocked editing its zone."""
+        hass.states.async_set(STUDY, "unavailable", {})
+        result = await options(hass, entry, "edit_zone")
+        result = await hass.config_entries.options.async_configure(result["flow_id"], {"zone": "1"})
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], {"climate_entity": STUDY, "min_temp": 16}
+        )
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        await hass.async_block_till_done()
+        assert entry.runtime_data.config.zones[1].settings.min_temp == 16.0
+
+    async def test_options_add_zone_confirm(hass: HomeAssistant, entry) -> None:
+        hass.states.async_set("climate.bedroom", "off", {"temperature": None})
+        result = await options(hass, entry, "add_zone")
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], {"climate_entity": "climate.bedroom"}
+        )
+        assert result["step_id"] == "zone_confirm" and result["errors"] == {"base": "climate_off"}
+        result = await hass.config_entries.options.async_configure(result["flow_id"], {"confirm": True})
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        await hass.async_block_till_done()
+        assert [z.climate_entity for z in entry.runtime_data.config.zones] == [LIVING, STUDY, "climate.bedroom"]
+
+    async def test_removed_zone_now_controlled_elsewhere_is_left_alone(hass: HomeAssistant, env, freezer) -> None:
+        """Review finding: two entries touched one thermostat after it moved."""
+        calls = env
+        entry = MockConfigEntry(domain=DOMAIN, data=ENTRY)
+        entry.add_to_hass(hass)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        runtime = entry.runtime_data
+        runtime.zones[STUDY].memory.baseline = 21.0
+        runtime.zones[STUDY].memory.last_written = 19.0
+        hass.states.async_set(STUDY, "unavailable", {})
+        await hass.async_block_till_done()
+        result = await options(hass, entry, "remove_zones")
+        await hass.config_entries.options.async_configure(result["flow_id"], {"zones": ["1"]})
+        await hass.async_block_till_done()
+        assert STUDY in entry.runtime_data._removed
+        MockConfigEntry(domain=DOMAIN, data={"zones": [{"climate_entity": STUDY}]}).add_to_hass(hass)
+        hass.states.async_set(STUDY, "heat", {"temperature": 19.0})
+        before = len(calls)
+        moment = local(3, 17, 30) + timedelta(seconds=5)
+        freezer.move_to(moment)
+        async_fire_time_changed(hass, moment)
+        await hass.async_block_till_done()
+        assert all(c.data["entity_id"] != STUDY for c in calls[before:])
+        assert STUDY not in entry.runtime_data._removed

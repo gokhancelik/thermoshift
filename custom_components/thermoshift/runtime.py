@@ -254,9 +254,13 @@ class ThermoshiftRuntime:
         with our value, or the write fails; dropped once restored, once it no
         longer shows our value, or after ``REMOVED_ZONE_EXPIRY``.
         """
+        controlled_elsewhere = self._zones_of_other_entries()
         for entity_id, (memory, since) in list(self._removed.items()):
-            if now - since >= REMOVED_ZONE_EXPIRY:
-                del self._removed[entity_id]
+            if now - since >= REMOVED_ZONE_EXPIRY or entity_id in controlled_elsewhere:
+                del self._removed[entity_id]  # expired, or another entry controls it now
+                continue
+            retry_at = self._retry_at.get(entity_id)
+            if retry_at is not None and now < retry_at:
                 continue
             try:
                 if await self._async_release_zone(entity_id, memory, now):
@@ -264,26 +268,40 @@ class ThermoshiftRuntime:
             except Exception:
                 _LOGGER.exception("Restoring removed zone %s failed", entity_id)
 
+    def _zones_of_other_entries(self) -> set[str]:
+        return {
+            zone.climate_entity
+            for entry in self.hass.config_entries.async_entries(DOMAIN)
+            if entry.entry_id != self.entry.entry_id
+            for zone in parse_entry(entry.data, entry.options).zones
+        }
+
     async def _async_release_zone(self, entity_id: str, memory: ZoneMemory, now: datetime) -> bool:
-        """One restore attempt; True when there is nothing left to do."""
+        """One restore attempt; True when there is nothing left to do.
+
+        Works on a copy of the stored memory, so a failed attempt never
+        changes what "our value" is.
+        """
         view = thermostat_view(self.hass.states.get(entity_id), None)
         if not view.available or view.target is None:
             return False  # try again later
-        controller = ZoneController(memory=memory)
-        ours = controller.modifying and (
-            view.target == memory.last_written or view.target == memory.write_from
-        )
+        controller = ZoneController(memory=ZoneMemory.from_dict(memory.to_dict()))
         if view.active:
             value = controller.evaluate(view, None, now, enabled=False).write
         else:
             value = controller.restore_value(view)
             if value is None:
+                ours = memory.last_written is not None and any(
+                    v is not None and abs(view.target - v) < 0.01
+                    for v in (memory.last_written, memory.write_from)
+                )
                 return not ours  # off / away still showing our value: wait
         if value is None:
             return True  # back on its own setpoint already
         if await self._async_write(entity_id, value):
+            self._retry_at.pop(entity_id, None)
             return True
-        controller.record_failed_write(value, now, previous=view.target)
+        self._retry_at[entity_id] = now + RETRY_DELAY
         return False
 
     async def _async_replan(self, now: datetime) -> None:

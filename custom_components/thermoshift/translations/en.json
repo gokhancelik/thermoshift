@@ -61,6 +61,13 @@
           "window_entity": "While it is open, Thermoshift leaves the zone alone.",
           "excluded": "For rooms that must stay warm (e.g. a nursery). The zone is still listed."
         }
+      },
+      "zone_confirm": {
+        "title": "Check this thermostat",
+        "description": "Only add `{entity_id}` if it is a room thermostat or radiator valve.",
+        "data": {
+          "confirm": "It is a room thermostat: add it anyway"
+        }
       }
     },
     "error": {
@@ -73,12 +80,14 @@
       "zone_duplicate": "This thermostat is already a zone.",
       "zone_in_use": "This thermostat is already controlled by another Thermoshift entry.",
       "entity_not_found": "This entity doesn't exist (yet).",
-      "no_target_temperature": "This climate entity has no single target temperature that Thermoshift could lower.",
-      "climate_unavailable": "This thermostat is unavailable right now. Try again when it is online.",
-      "not_room_thermostat": "This doesn't look like a room thermostat: its target is outside 5–30 °C or its maximum is above 40 °C (for example a heat pump's heating-curve or flow-temperature control). Thermoshift only changes room setpoints."
+      "no_target_temperature": "This climate entity shows no single target temperature right now.",
+      "climate_unavailable": "This thermostat is unavailable right now, so it can't be checked.",
+      "not_room_thermostat": "This doesn't look like a room thermostat: its target is outside 5–30 °C or its maximum is above 40 °C. That is normal for some floor-sensor thermostats, but also typical of a heat pump's heating-curve or flow-temperature control, which Thermoshift must never change.",
+      "climate_off": "This thermostat is off, so its setpoint can't be checked."
     },
     "abort": {
-      "price_sensor_changed": "The price sensor changed while setting it up. Start again."
+      "price_sensor_changed": "The price sensor changed while setting it up. Start again.",
+      "celsius_only": "Thermoshift needs Home Assistant's unit system to use °C."
     }
   },
   "options": {
@@ -209,6 +218,13 @@
         "data": {
           "zones": "Zones to remove"
         }
+      },
+      "zone_confirm": {
+        "title": "Check this thermostat",
+        "description": "Only add `{entity_id}` if it is a room thermostat or radiator valve.",
+        "data": {
+          "confirm": "It is a room thermostat: add it anyway"
+        }
       }
     },
     "error": {
@@ -221,12 +237,13 @@
       "zone_duplicate": "This thermostat is already a zone.",
       "zone_in_use": "This thermostat is already controlled by another Thermoshift entry.",
       "entity_not_found": "This entity doesn't exist (yet).",
-      "no_target_temperature": "This climate entity has no single target temperature that Thermoshift could lower.",
+      "no_target_temperature": "This climate entity shows no single target temperature right now.",
       "invalid_planner_options": "These settings don't fit together: {error}",
       "no_zones_left": "Keep at least one zone. To stop Thermoshift, disable or delete the integration.",
-      "climate_unavailable": "This thermostat is unavailable right now. Try again when it is online.",
-      "not_room_thermostat": "This doesn't look like a room thermostat: its target is outside 5–30 °C or its maximum is above 40 °C (for example a heat pump's heating-curve or flow-temperature control). Thermoshift only changes room setpoints.",
-      "nothing_selected": "Select at least one zone to remove."
+      "climate_unavailable": "This thermostat is unavailable right now, so it can't be checked.",
+      "not_room_thermostat": "This doesn't look like a room thermostat: its target is outside 5–30 °C or its maximum is above 40 °C. That is normal for some floor-sensor thermostats, but also typical of a heat pump's heating-curve or flow-temperature control, which Thermoshift must never change.",
+      "nothing_selected": "Select at least one zone to remove.",
+      "climate_off": "This thermostat is off, so its setpoint can't be checked."
     },
     "abort": {
       "price_sensor_changed": "The price sensor changed while setting it up. Start again."
