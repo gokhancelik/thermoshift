@@ -14,7 +14,11 @@ if HAS_HA_FIXTURES:
     from homeassistant import config_entries
     from homeassistant.core import HomeAssistant
     from homeassistant.data_entry_flow import FlowResultType
-    from pytest_homeassistant_custom_component.common import MockConfigEntry, async_mock_service
+    from pytest_homeassistant_custom_component.common import (
+        MockConfigEntry,
+        async_fire_time_changed,
+        async_mock_service,
+    )
 
     from custom_components.thermoshift.const import DOMAIN
 
@@ -338,9 +342,8 @@ if HAS_HA_FIXTURES:
         assert await hass.config_entries.async_reload(entry.entry_id)
         await hass.async_block_till_done()
         hass.states.async_set(STUDY, "heat", {"temperature": 19.0, "target_temp_step": 0.5})
-        freezer.move_to(local(3, 17, 30, 5))
-        from pytest_homeassistant_custom_component.common import async_fire_time_changed
-
-        async_fire_time_changed(hass, local(3, 17, 30, 5))
+        moment = local(3, 17, 30) + timedelta(seconds=5)
+        freezer.move_to(moment)
+        async_fire_time_changed(hass, moment)
         await hass.async_block_till_done()
         assert (calls[-1].data["entity_id"], calls[-1].data["temperature"]) == (STUDY, 21.0)
