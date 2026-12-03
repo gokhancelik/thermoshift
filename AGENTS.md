@@ -62,7 +62,10 @@ ends with green tests and is shippable on its own.
   the device still shows the previous value (late echoes; expires after 1 h
   once the plan no longer wants it). Our value rounded onto a coarser 0.5/1 °C
   grid, or clamped to the device range, is the device's version of our write
-  (its step is learned); anything else is someone else's. A setback must
+  (its step is learned, only if it reports none); anything else is someone
+  else's. Back from inactive showing our pending write's old value keeps
+  tracking (never adopted). A confirmed write counts for the rate limit from
+  when it was sent. A setback must
   never become the baseline. One write per `min_change_interval` minus a
   2 min jitter tolerance (28 min by default), except when disabled; a
   failed write is retried after 5 min; recovery never lowers a setpoint; restores ramp up by `ramp_step`; hands off unless

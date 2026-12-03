@@ -91,6 +91,7 @@ class ThermostatView:
     min_temp: float | None = None
     max_temp: float | None = None
     step: float = 0.5
+    step_reported: bool = True  # False: the device has no step attribute (0.5 assumed)
     preset_mode: str | None = None
     window_open: bool = False
 
@@ -231,25 +232,36 @@ class ZoneController:
         if mem.write_from is None or mem.last_written is None:
             return False
         if _same(target, mem.last_written):
-            mem.write_from = None  # applied exactly
+            self._confirmed()  # applied exactly
             return False
         if _same(target, mem.write_from):
             return True  # not reported yet (or not applied: retried after the rate limit)
-        mem.write_from = None
         written = mem.last_written
         for grid in DEVICE_GRIDS:
             if (
-                not _on_grid(written, grid)
+                not view.step_reported
+                and not _on_grid(written, grid)
                 and _on_grid(target, grid)
                 and abs(target - written) <= grid / 2 + _TOL
             ):
                 # The device rounded our write onto its coarser grid.
                 mem.last_written = target
                 mem.device_step = max(mem.device_step or 0.0, grid)
+                self._confirmed()
                 return False
         if _same(target, view.min_temp) or _same(target, view.max_temp):
             mem.last_written = target  # clamped to the device's range
+            self._confirmed()
+            return False
+        mem.write_from = None  # someone else's change
         return False
+
+    def _confirmed(self) -> None:
+        """The pending write applied: it counts for the rate limit from when it was sent."""
+        mem = self.memory
+        mem.write_from = None
+        if mem.pending_since is not None and (mem.last_write_at is None or mem.pending_since > mem.last_write_at):
+            mem.last_write_at = mem.pending_since
 
     def _step(self, view: ThermostatView) -> float:
         return max(view.step, self.memory.device_step or 0.0)
@@ -272,7 +284,10 @@ class ZoneController:
         if mem.inactive:
             # Back from off/away/window: keep tracking only if nothing changed.
             mem.inactive = False
-            if not _same(target, mem.last_written):
+            ours = _same(target, mem.last_written) or (
+                mem.write_from is not None and _same(target, mem.write_from)
+            )
+            if not ours:
                 self._adopt(target)
 
         if mem.baseline is None:

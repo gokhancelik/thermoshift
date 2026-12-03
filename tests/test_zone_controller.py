@@ -62,6 +62,8 @@ class Thermostat:
             item[0] -= 1
         while self._pending and self._pending[0][0] <= 0:
             self.target = self._pending.pop(0)[1]
+        if self.device_step:
+            kw.setdefault("step_reported", False)
         decision = self.zone.evaluate(view(self.target, **kw), plan_step, now, enabled=enabled)
         if decision.write is not None:
             if self.failures and self.failures.random() < 0.2:
@@ -272,7 +274,7 @@ def test_rounding_onto_coarser_grid_is_learned() -> None:
     zone = ZoneController()
     zone.evaluate(view(21.0), step(-1.5), T0)
     zone.record_write(19.5, T0, previous=21.0)
-    d = zone.evaluate(view(20.0), step(-1.5), T0 + 5 * MIN)
+    d = zone.evaluate(view(20.0, step_reported=False), step(-1.5), T0 + 5 * MIN)
     assert d.status is ZoneStatus.SETBACK and zone.memory.device_step == 1.0
 
 
@@ -298,6 +300,42 @@ def test_never_applied_write_expires() -> None:
     # A later schedule change is just a new baseline, not an override.
     d = zone.evaluate(view(21.0), step(-2.0), T0 + 90 * MIN)
     assert d.status is ZoneStatus.SETBACK and zone.memory.baseline == 21.0
+
+
+@pytest.mark.parametrize("inactive", [{"available": False}, {"window_open": True}])
+def test_inactive_while_pending_keeps_the_baseline(inactive: dict) -> None:
+    """Review finding: back from unavailable showing our older setback, it became the baseline."""
+    zone = ZoneController()
+    zone.evaluate(view(20.0), step(-3.0), T0)
+    zone.record_write(17.0, T0, previous=20.0)
+    zone.evaluate(view(17.0), step(-3.0), T0 + MIN)  # confirmed
+    d = zone.evaluate(view(17.0), step(-2.5, StepReason.RECOVERY), T0 + 30 * MIN)
+    zone.record_failed_write(d.write, T0 + 30 * MIN, previous=17.0)
+    assert zone.evaluate(view(17.0, **inactive), step(-2.5, StepReason.RECOVERY), T0 + 35 * MIN).status is ZoneStatus.INACTIVE
+    zone.evaluate(view(17.0), step(-2.5, StepReason.RECOVERY), T0 + 40 * MIN)
+    assert zone.memory.baseline == 20.0
+    for i in range(1, 12):
+        zone.evaluate(view(zone.memory.last_written or 20.0), step(0), T0 + 40 * MIN + i * 30 * MIN)
+        if zone.memory.write_from is not None:
+            zone.memory.write_from = None  # device applies
+    assert zone.memory.baseline == 20.0
+
+
+def test_confirmed_failed_write_starts_the_rate_limit() -> None:
+    zone = ZoneController()
+    zone.evaluate(view(20.0), step(-2.0), T0)
+    zone.record_failed_write(18.0, T0, previous=20.0)
+    zone.evaluate(view(18.0), step(-2.0), T0 + 15 * MIN)  # it landed after all
+    d = zone.evaluate(view(18.0), step(-1.5, StepReason.RECOVERY), T0 + 16 * MIN)
+    assert d.write is None and d.rate_limited
+
+
+def test_step_is_learned_only_when_the_device_does_not_report_one() -> None:
+    zone = ZoneController()
+    zone.evaluate(view(21.0), step(-1.5), T0)
+    zone.record_write(19.5, T0, previous=21.0)
+    zone.evaluate(view(20.0), step(-1.5), T0 + 5 * MIN)  # reported step 0.5: the user's click
+    assert zone.memory.device_step is None and zone.memory.override
 
 
 def test_rate_limit_tolerates_timer_jitter() -> None:
@@ -428,8 +466,12 @@ def test_random_sequences_respect_bounds_and_rate_limit(seed: int) -> None:
             meddled = True
         plan_step = None if rng.random() < 0.05 else step(offset, at=now)
         enabled = rng.random() > 0.02
-        mode = rng.choice(["heat"] * 19 + ["off"])
-        d = t.tick(plan_step, now, enabled=enabled, hvac_mode=mode)
+        mode = rng.choice(["heat"] * 17 + ["off"])
+        extra = rng.choice([{}] * 16 + [{"available": False}, {"window_open": True}])
+        d = t.tick(plan_step, now, enabled=enabled, hvac_mode=mode, **extra)
+        if extra:
+            assert d.write is None
+            continue
         if d.write is None:
             continue
         base = t.zone.memory.baseline
