@@ -52,6 +52,25 @@ ends with green tests and is shippable on its own.
 - Decided windows and recovery continue where prices are missing (steps with
   `price=None`); in other gaps the controller uses the plain schedule.
 - Property tests use seeded `random` (no Hypothesis dependency).
+- `controller/zone.py` (pure): `ZoneController.evaluate(view, step, now,
+  enabled)` returns a `ZoneDecision`; the runtime writes and then calls
+  `record_write`. Rules: baseline = the thermostat's own setpoint while we
+  aren't modifying it; a change while our setback/pre-heat is applied is a
+  manual override (zone pauses, the user's value becomes the baseline when the
+  plan returns to normal); echo grace after writes; one write per
+  `min_change_interval` except when disabled; restores ramp up by
+  `ramp_step`; hands off when off/unavailable/away/window open.
+- `runtime.py` (HA glue): re-plans every 15 min and on state changes of the
+  price sensor, thermostats and window sensors; always calls the planner with
+  `previous`, also without prices, so decided windows continue through a
+  price outage (e.g. after a restart). Repair issue `prices_unavailable`
+  after 15 min without usable prices. Unload restores every zone's baseline
+  without persisting `enabled=False`. State lives in `Store`
+  (`thermoshift.<entry_id>`): enabled, planner_key, days, zone memories.
+- `settings.py` parses entry data + options (options win); `comfort.py`
+  turns a `schedule.get_schedule` response into comfort windows for whole
+  local days.
+- CI runs the tests on every branch push; HA-harness tests only run there.
 
 ## Design rules
 
