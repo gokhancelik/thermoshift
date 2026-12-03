@@ -125,6 +125,8 @@ class ThermoshiftRuntime:
         self._lock = asyncio.Lock()
         self._unsubs: list[Any] = []
         self._stopped = False
+        # Stored memories of zones no longer configured: restored once on start.
+        self._removed: dict[str, ZoneMemory] = {}
 
     @property
     def tz(self) -> tzinfo:
@@ -155,6 +157,8 @@ class ThermoshiftRuntime:
             self._unsubs.append(
                 async_track_time_change(self.hass, self._handle_tick, minute=(0, 15, 30, 45), second=5)
             )
+            async with self._lock:
+                await self._async_release_removed_zones()
             await self.async_update()
         except BaseException:
             self._unsubscribe()
@@ -240,6 +244,23 @@ class ThermoshiftRuntime:
                 await self._async_update_zone(zone, step, now, enabled=enabled, restore=restore)
             except Exception:  # one broken zone must not stop the others
                 _LOGGER.exception("Updating %s failed", zone.climate_entity)
+
+    async def _async_release_removed_zones(self) -> None:
+        """Zones removed in the options: put them back on their own setpoint."""
+        now = dt_util.utcnow()
+        for entity_id, memory in self._removed.items():
+            controller = ZoneController(memory=memory)
+            self.zones[entity_id] = controller
+            try:
+                await self._async_update_zone(
+                    ZoneConfig(climate_entity=entity_id), None, now, enabled=False, restore=True
+                )
+            except Exception:
+                _LOGGER.exception("Restoring removed zone %s failed", entity_id)
+            finally:
+                del self.zones[entity_id]
+                self.decisions.pop(entity_id, None)
+        self._removed.clear()
 
     async def _async_replan(self, now: datetime) -> None:
         prices = self._read_prices(now)
@@ -373,8 +394,12 @@ class ThermoshiftRuntime:
         if data.get("planner_key") == self.config.planner_key:
             self._days = deserialize_days(data.get("days"))  # options unchanged
         for entity_id, raw in (data.get("zones") or {}).items():
+            try:
+                memory = ZoneMemory.from_dict(raw)
+            except (AttributeError, TypeError, ValueError):
+                _LOGGER.warning("Ignoring corrupt stored state for %s", entity_id)
+                continue
             if entity_id in self.zones:
-                try:
-                    self.zones[entity_id].memory = ZoneMemory.from_dict(raw)
-                except (AttributeError, TypeError, ValueError):
-                    _LOGGER.warning("Ignoring corrupt stored state for %s", entity_id)
+                self.zones[entity_id].memory = memory
+            elif memory.last_written is not None:
+                self._removed[entity_id] = memory

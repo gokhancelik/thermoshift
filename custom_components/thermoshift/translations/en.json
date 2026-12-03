@@ -2,8 +2,249 @@
   "config": {
     "step": {
       "user": {
-        "title": "Thermoshift",
-        "description": "Set up Thermoshift."
+        "title": "Electricity prices",
+        "description": "Thermoshift lowers room setpoints during the most expensive hours of your dynamic electricity tariff, and restores them gradually afterwards.",
+        "data": {
+          "price_entity": "Electricity price sensor"
+        },
+        "data_description": {
+          "price_entity": "Any sensor with a list of upcoming prices in an attribute (for example from a dynamic-tariff integration or a template)."
+        }
+      },
+      "price_manual": {
+        "title": "Map the price list",
+        "description": "Thermoshift couldn't recognise the price list of `{entity_id}`. Tell it where the prices are: the attribute with the list, and the keys inside each entry.",
+        "data": {
+          "attribute": "Attribute with the price list",
+          "start_key": "Key of the start time",
+          "end_key": "Key of the end time (optional)",
+          "price_key": "Key of the price",
+          "unit": "Price unit"
+        }
+      },
+      "price_confirm": {
+        "title": "Prices found",
+        "description": "`{entity_id}` was read as **{adapter}**.\n\n- From {first} to {last}\n- {hours_ahead} hours ahead\n- Lowest {min_price} ct/kWh, highest {max_price} ct/kWh\n\nIf this looks right, continue."
+      },
+      "inputs": {
+        "title": "Optional inputs",
+        "description": "All optional; you can change them later.",
+        "data": {
+          "weather_entity": "Weather",
+          "schedule_entity": "Comfort schedule",
+          "power_entity": "Heat pump power or energy sensor",
+          "backup_heater_entity": "Backup heater"
+        },
+        "data_description": {
+          "weather_entity": "Outdoor temperature forecast, for smarter planning later.",
+          "schedule_entity": "A schedule helper that is on during the hours you want comfort. With \"only during comfort hours\" (the default), setbacks only happen inside them. Without a schedule, any hour may be set back.",
+          "power_entity": "Improves savings estimates later.",
+          "backup_heater_entity": "Shows when the resistive backup heater runs."
+        }
+      },
+      "zone": {
+        "title": "Add a zone",
+        "description": "A zone is one thermostat. Add every room Thermoshift may set back.",
+        "data": {
+          "climate_entity": "Thermostat",
+          "emitter_type": "Heat emitters",
+          "min_temp": "Lowest setpoint during a setback",
+          "max_preheat_delta": "Maximum pre-heat above the schedule",
+          "window_entity": "Window sensor (optional)",
+          "excluded": "Never set this zone back",
+          "add_another": "Add another zone after this one"
+        },
+        "data_description": {
+          "climate_entity": "A room thermostat or radiator valve. Don't pick a climate entity that controls your heat pump's flow temperature or heating curve: Thermoshift only changes room setpoints.",
+          "emitter_type": "Underfloor heating reacts slowly; radiators quickly.",
+          "min_temp": "A setback never goes below this (or below the schedule, if that is lower).",
+          "window_entity": "While it is open, Thermoshift leaves the zone alone.",
+          "excluded": "For rooms that must stay warm (e.g. a nursery). The zone is still listed."
+        }
+      }
+    },
+    "error": {
+      "sensor_unavailable": "The price sensor is unavailable or doesn't exist. Try again when it has a value.",
+      "current_price_only": "This sensor only has the current price. Thermoshift needs a sensor that lists upcoming prices in an attribute (most price integrations offer one).",
+      "no_price_list": "No list of prices was found on this sensor.",
+      "invalid_price_data": "The price list could not be read: entries need a start time with a time zone and a numeric price.",
+      "unsupported_unit": "Prices must be in euro: EUR/kWh, EUR/MWh or ct/kWh. Choose the unit in the mapping step if the sensor has none.",
+      "stale_prices": "The sensor only has prices for the past. Thermoshift needs upcoming prices.",
+      "zone_duplicate": "This thermostat is already a zone.",
+      "zone_in_use": "This thermostat is already controlled by another Thermoshift entry.",
+      "entity_not_found": "This entity doesn't exist (yet).",
+      "no_target_temperature": "This climate entity has no single target temperature that Thermoshift could lower."
+    },
+    "abort": {
+      "price_sensor_changed": "The price sensor changed while setting it up. Start again."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Thermoshift options",
+        "menu_options": {
+          "planner": "Setback settings",
+          "inputs": "Optional inputs",
+          "price": "Price sensor",
+          "add_zone": "Add a zone",
+          "edit_zone": "Edit a zone",
+          "remove_zones": "Remove zones"
+        }
+      },
+      "planner": {
+        "title": "Setback settings",
+        "data": {
+          "setback_delta": "Setback",
+          "peak_hours_per_day": "Peak hours per day",
+          "contiguous": "One continuous peak window",
+          "only_during_comfort": "Only during comfort hours",
+          "min_price_difference": "Minimum price difference",
+          "recovery_interval_minutes": "Time between setpoint changes",
+          "recovery_step": "Recovery step",
+          "preheat_before_peak": "Pre-heat before the peak",
+          "preheat_delta": "Pre-heat",
+          "preheat_minutes": "Pre-heat up to"
+        },
+        "data_description": {
+          "setback_delta": "How much lower the setpoint goes during the peak.",
+          "peak_hours_per_day": "A multiple of the time between setpoint changes.",
+          "contiguous": "Off: pick the most expensive blocks anywhere in the day.",
+          "only_during_comfort": "Only set back inside the comfort schedule (needs a schedule under Optional inputs).",
+          "min_price_difference": "No setback on days where the peak is less than this above the day's average.",
+          "recovery_interval_minutes": "30 minutes or more protects the heat pump's compressor.",
+          "recovery_step": "After the peak, the setpoint rises by this much per interval.",
+          "preheat_minutes": "How long before the peak pre-heating may start."
+        }
+      },
+      "inputs": {
+        "title": "Optional inputs",
+        "description": "All optional; you can change them later.",
+        "data": {
+          "weather_entity": "Weather",
+          "schedule_entity": "Comfort schedule",
+          "power_entity": "Heat pump power or energy sensor",
+          "backup_heater_entity": "Backup heater"
+        },
+        "data_description": {
+          "weather_entity": "Outdoor temperature forecast, for smarter planning later.",
+          "schedule_entity": "A schedule helper that is on during the hours you want comfort. With \"only during comfort hours\" (the default), setbacks only happen inside them. Without a schedule, any hour may be set back.",
+          "power_entity": "Improves savings estimates later.",
+          "backup_heater_entity": "Shows when the resistive backup heater runs."
+        }
+      },
+      "price": {
+        "title": "Price sensor",
+        "data": {
+          "price_entity": "Electricity price sensor"
+        },
+        "data_description": {
+          "price_entity": "Any sensor with a list of upcoming prices in an attribute (for example from a dynamic-tariff integration or a template)."
+        }
+      },
+      "price_manual": {
+        "title": "Map the price list",
+        "description": "Thermoshift couldn't recognise the price list of `{entity_id}`. Tell it where the prices are: the attribute with the list, and the keys inside each entry.",
+        "data": {
+          "attribute": "Attribute with the price list",
+          "start_key": "Key of the start time",
+          "end_key": "Key of the end time (optional)",
+          "price_key": "Key of the price",
+          "unit": "Price unit"
+        }
+      },
+      "price_confirm": {
+        "title": "Prices found",
+        "description": "`{entity_id}` was read as **{adapter}**.\n\n- From {first} to {last}\n- {hours_ahead} hours ahead\n- Lowest {min_price} ct/kWh, highest {max_price} ct/kWh\n\nIf this looks right, continue."
+      },
+      "add_zone": {
+        "title": "Add a zone",
+        "data": {
+          "climate_entity": "Thermostat",
+          "emitter_type": "Heat emitters",
+          "min_temp": "Lowest setpoint during a setback",
+          "max_preheat_delta": "Maximum pre-heat above the schedule",
+          "window_entity": "Window sensor (optional)",
+          "excluded": "Never set this zone back"
+        },
+        "data_description": {
+          "climate_entity": "A room thermostat or radiator valve. Don't pick a climate entity that controls your heat pump's flow temperature or heating curve: Thermoshift only changes room setpoints.",
+          "emitter_type": "Underfloor heating reacts slowly; radiators quickly.",
+          "min_temp": "A setback never goes below this (or below the schedule, if that is lower).",
+          "window_entity": "While it is open, Thermoshift leaves the zone alone.",
+          "excluded": "For rooms that must stay warm (e.g. a nursery). The zone is still listed."
+        }
+      },
+      "edit_zone": {
+        "title": "Edit a zone",
+        "data": {
+          "zone": "Zone"
+        }
+      },
+      "zone_settings": {
+        "title": "Zone settings",
+        "data": {
+          "climate_entity": "Thermostat",
+          "emitter_type": "Heat emitters",
+          "min_temp": "Lowest setpoint during a setback",
+          "max_preheat_delta": "Maximum pre-heat above the schedule",
+          "window_entity": "Window sensor (optional)",
+          "excluded": "Never set this zone back"
+        },
+        "data_description": {
+          "climate_entity": "A room thermostat or radiator valve. Don't pick a climate entity that controls your heat pump's flow temperature or heating curve: Thermoshift only changes room setpoints.",
+          "emitter_type": "Underfloor heating reacts slowly; radiators quickly.",
+          "min_temp": "A setback never goes below this (or below the schedule, if that is lower).",
+          "window_entity": "While it is open, Thermoshift leaves the zone alone.",
+          "excluded": "For rooms that must stay warm (e.g. a nursery). The zone is still listed."
+        }
+      },
+      "remove_zones": {
+        "title": "Remove zones",
+        "description": "Removed zones go back to their own setpoint; Thermoshift stops changing them.",
+        "data": {
+          "zones": "Zones to remove"
+        }
+      }
+    },
+    "error": {
+      "sensor_unavailable": "The price sensor is unavailable or doesn't exist. Try again when it has a value.",
+      "current_price_only": "This sensor only has the current price. Thermoshift needs a sensor that lists upcoming prices in an attribute (most price integrations offer one).",
+      "no_price_list": "No list of prices was found on this sensor.",
+      "invalid_price_data": "The price list could not be read: entries need a start time with a time zone and a numeric price.",
+      "unsupported_unit": "Prices must be in euro: EUR/kWh, EUR/MWh or ct/kWh. Choose the unit in the mapping step if the sensor has none.",
+      "stale_prices": "The sensor only has prices for the past. Thermoshift needs upcoming prices.",
+      "zone_duplicate": "This thermostat is already a zone.",
+      "zone_in_use": "This thermostat is already controlled by another Thermoshift entry.",
+      "entity_not_found": "This entity doesn't exist (yet).",
+      "no_target_temperature": "This climate entity has no single target temperature that Thermoshift could lower.",
+      "invalid_planner_options": "These settings don't fit together: {error}",
+      "no_zones_left": "Keep at least one zone. To stop Thermoshift, disable or delete the integration."
+    },
+    "abort": {
+      "price_sensor_changed": "The price sensor changed while setting it up. Start again."
+    }
+  },
+  "selector": {
+    "emitter_type": {
+      "options": {
+        "radiators": "Radiators",
+        "underfloor": "Underfloor heating"
+      }
+    },
+    "unit": {
+      "options": {
+        "auto": "From the sensor",
+        "EUR/kWh": "EUR/kWh",
+        "EUR/MWh": "EUR/MWh",
+        "ct/kWh": "ct/kWh"
+      }
+    },
+    "recovery_interval": {
+      "options": {
+        "15": "15 minutes",
+        "30": "30 minutes",
+        "60": "60 minutes"
       }
     }
   },

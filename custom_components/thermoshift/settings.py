@@ -5,6 +5,8 @@ Entry layout (options override data, so the options flow can change them):
 * ``price_entity`` / ``price_adapter``: the price sensor and the adapter
   config stored by the config flow (``Detection.config``);
 * ``schedule_entity`` (optional): HA ``schedule`` that defines comfort hours;
+* ``weather_entity``, ``power_entity``, ``backup_heater_entity`` (optional,
+  used by later planners and savings);
 * ``zones``: list of ``{climate_entity, emitter_type, min_temp,
   max_preheat_delta, excluded, window_entity}``;
 * planner options: see ``PLANNER_KEYS``.
@@ -25,6 +27,8 @@ CONF_PRICE_ENTITY = "price_entity"
 CONF_PRICE_ADAPTER = "price_adapter"
 CONF_SCHEDULE_ENTITY = "schedule_entity"
 CONF_WEATHER_ENTITY = "weather_entity"
+CONF_POWER_ENTITY = "power_entity"
+CONF_BACKUP_HEATER_ENTITY = "backup_heater_entity"
 CONF_ZONES = "zones"
 
 CONF_CLIMATE_ENTITY = "climate_entity"
@@ -68,6 +72,8 @@ class EntryConfig:
     weather_entity: str | None
     zones: tuple[ZoneConfig, ...]
     planner: PeakSetbackOptions
+    power_entity: str | None = None
+    backup_heater_entity: str | None = None
 
     @property
     def planner_key(self) -> str:
@@ -111,4 +117,6 @@ def parse_entry(data: Mapping[str, Any], options: Mapping[str, Any] | None = Non
         weather_entity=merged.get(CONF_WEATHER_ENTITY) or None,
         zones=tuple(zones),
         planner=planner,
+        power_entity=merged.get(CONF_POWER_ENTITY) or None,
+        backup_heater_entity=merged.get(CONF_BACKUP_HEATER_ENTITY) or None,
     )
