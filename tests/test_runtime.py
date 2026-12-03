@@ -255,6 +255,7 @@ if HAS_HA_FIXTURES:
         await hass.async_block_till_done()
         assert len(calls) == 1
 
+    @pytest.mark.parametrize("expected_lingering_timers", [True])  # the schedule entity's own timers
     @pytest.mark.parametrize(("end_hour", "expected"), [(24, [19.0]), (16, [])])
     async def test_schedule_limits_setbacks_to_comfort_hours(
         hass: HomeAssistant, freezer, end_hour: int, expected: list[float]

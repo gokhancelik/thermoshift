@@ -118,7 +118,7 @@ pytest tests/test_<name>.py -v
 
 ## CI / Validation
 
-- `.github/workflows/test.yaml` — pytest on push/PR (Python 3.12, 3.13).
+- `.github/workflows/test.yaml` — pytest on push/PR (Python 3.13: older Pythons get an HA older than the hacs.json minimum).
 - `.github/workflows/validate.yaml` — hassfest + HACS validation.
 - **hassfest** requires `manifest.json` keys in order: `domain`, `name`, then
   alphabetically. `tests/test_manifest.py` checks this locally.
