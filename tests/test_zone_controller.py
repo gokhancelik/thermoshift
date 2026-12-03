@@ -33,20 +33,42 @@ def view(target: float | None, **kw) -> ThermostatView:
 
 
 class Thermostat:
-    """Tiny simulator: applies writes immediately, like an ideal device."""
+    """Tiny device simulator.
 
-    def __init__(self, target: float, controller: ZoneController | None = None) -> None:
+    ``delay`` ticks pass before a write is reported; ``device_step`` rounds
+    writes (to nearest) while the device doesn't report its step attribute.
+    """
+
+    def __init__(
+        self, target: float, controller: ZoneController | None = None,
+        *, delay: int = 0, device_step: float | None = None,
+    ) -> None:
         self.target = target
         self.zone = controller or ZoneController()
         self.writes: list[tuple[datetime, float]] = []
+        self.delay = delay
+        self.device_step = device_step
+        self._pending: list[list] = []  # [ticks_left, value]
+
+    def _apply(self, value: float) -> float:
+        if self.device_step:
+            value = round(value / self.device_step) * self.device_step
+        return value
 
     def tick(self, plan_step: PlanStep | None, now: datetime, **kw):
         enabled = kw.pop("enabled", True)
+        for item in self._pending:
+            item[0] -= 1
+        while self._pending and self._pending[0][0] <= 0:
+            self.target = self._pending.pop(0)[1]
         decision = self.zone.evaluate(view(self.target, **kw), plan_step, now, enabled=enabled)
         if decision.write is not None:
-            self.target = decision.write
             self.writes.append((now, decision.write))
-            self.zone.record_write(decision.write, now)
+            self.zone.record_write(decision.write, now, previous=self.target)
+            if self.delay:
+                self._pending.append([self.delay, self._apply(decision.write)])
+            else:
+                self.target = self._apply(decision.write)
         return decision
 
 
@@ -128,7 +150,7 @@ def test_ramp_with_coarse_thermostat_step_still_progresses() -> None:
     t = Thermostat(21.0)
     t.zone.evaluate(view(21.0, step=1.0), step(-2.0), T0)
     t.target = 19.0
-    t.zone.record_write(19.0, T0)
+    t.zone.record_write(19.0, T0, previous=21.0)
     d = t.zone.evaluate(view(19.0, step=1.0), None, T0 + 30 * MIN)
     assert d.write == 20.0
 
@@ -158,16 +180,59 @@ def test_manual_change_during_setback_pauses_zone_and_is_kept() -> None:
     assert [v for _, v in t.writes] == [19.0]
 
 
-def test_echo_within_grace_is_not_an_override() -> None:
+def test_pending_write_is_not_an_override_and_is_retried() -> None:
     zone = ZoneController()
     zone.evaluate(view(21.0), step(-2.0), T0)
-    zone.record_write(19.0, T0)
-    # The device still reports the old value 30 s later.
-    d = zone.evaluate(view(21.0), step(-2.0), T0 + timedelta(seconds=30))
-    assert d.status is ZoneStatus.SETBACK and d.write is None
-    # It never applied: after the grace period that looks like a change by someone else.
-    d = zone.evaluate(view(21.0), step(-2.0), T0 + 3 * MIN)
-    assert d.status is ZoneStatus.OVERRIDE
+    zone.record_write(19.0, T0, previous=21.0)
+    # The device still reports the old value: waiting, not an override.
+    for minutes in (1, 10, 20):
+        d = zone.evaluate(view(21.0), step(-2.0), T0 + minutes * MIN)
+        assert d.status is ZoneStatus.SETBACK and d.write is None
+    # Retried after the rate limit.
+    assert zone.evaluate(view(21.0), step(-2.0), T0 + 30 * MIN).write == 19.0
+
+
+@pytest.mark.parametrize("delay", [1, 2, 3])
+def test_late_echo_never_becomes_the_baseline(delay: int) -> None:
+    """Review finding: a late echo turned the setback into the permanent baseline."""
+    t = Thermostat(21.0, delay=delay)
+    offsets = [-2.0] * 8 + [-1.5, -1.5, -1.0, -1.0, -0.5, -0.5] + [0.0] * 16
+    for day in range(3):
+        for i, offset in enumerate(offsets):
+            reason = StepReason.PEAK if offset == -2 else (StepReason.RECOVERY if offset < 0 else StepReason.NORMAL)
+            d = t.tick(step(offset, reason), T0 + timedelta(days=day) + i * 15 * MIN)
+            assert d.status is not ZoneStatus.OVERRIDE
+        assert t.zone.memory.baseline == 21.0
+        assert t.target == 21.0
+
+
+def test_device_rounding_is_learned_and_restore_completes() -> None:
+    """Review finding: a device rounding 19.5 -> 19 became an override, then the baseline."""
+    t = Thermostat(21.0, ZoneController(ZoneSettings(min_temp=16.0)), device_step=1.0)
+    offsets = [-1.5] * 8 + [-1.0, -1.0, -0.5, -0.5] + [0.0] * 16
+    for day in range(3):
+        for i, offset in enumerate(offsets):
+            reason = StepReason.PEAK if offset == -1.5 else (StepReason.RECOVERY if offset < 0 else StepReason.NORMAL)
+            d = t.tick(step(offset, reason), T0 + timedelta(days=day) + i * 15 * MIN)
+            assert d.status is not ZoneStatus.OVERRIDE
+        assert t.zone.memory.baseline == 21.0 and t.target == 21.0
+
+
+def test_late_echo_after_plan_returned_to_normal() -> None:
+    t = Thermostat(21.0, delay=4)
+    t.tick(step(-2.0), T0)
+    for i in range(1, 10):
+        t.tick(step(0), T0 + i * 15 * MIN)  # device applies 19 at tick 4, then we ramp back
+    assert t.zone.memory.baseline == 21.0
+    assert t.tick(step(0), T0 + 20 * 15 * MIN).status is ZoneStatus.NORMAL
+
+
+def test_rate_limit_tolerates_timer_jitter() -> None:
+    """Review finding: a tick a few ms early slipped a whole 15-minute block."""
+    t = Thermostat(21.0)
+    t.tick(step(0.5, StepReason.PREHEAT), T0 + timedelta(seconds=5, milliseconds=120))
+    d = t.tick(step(-2.0), T0 + 30 * MIN + timedelta(seconds=5, milliseconds=40))
+    assert d.write == 19.0
 
 
 def test_schedule_change_while_idle_updates_baseline() -> None:
@@ -213,6 +278,22 @@ def test_unknown_target_is_inactive() -> None:
     assert d.status is ZoneStatus.INACTIVE
 
 
+def test_auto_mode_is_hands_off() -> None:
+    """``auto`` follows the device's own schedule; writing would break it."""
+    assert ZoneController().evaluate(view(21.0, hvac_mode="auto"), step(-2.0), T0).status is ZoneStatus.INACTIVE
+
+
+def test_restore_value_for_inactive_zone() -> None:
+    t = Thermostat(21.0)
+    t.tick(step(-2.0), T0)
+    zone = t.zone
+    assert zone.restore_value(view(19.0, window_open=True)) == 21.0
+    assert zone.restore_value(view(19.0, preset_mode="away")) == 21.0
+    assert zone.restore_value(view(19.0, hvac_mode="off")) is None  # never switch it on
+    assert zone.restore_value(view(19.0, available=False)) is None
+    assert zone.restore_value(view(20.0, window_open=True)) is None  # not our value any more
+
+
 def test_back_from_off_with_our_setpoint_continues() -> None:
     t = Thermostat(21.0)
     t.tick(step(-2.0), T0)
@@ -236,7 +317,8 @@ def test_back_from_off_with_changed_setpoint_adopts_it() -> None:
 
 
 def test_memory_round_trip() -> None:
-    mem = ZoneMemory(baseline=21.0, last_written=19.0, last_write_at=T0, override=True, inactive=False)
+    mem = ZoneMemory(baseline=21.0, last_written=19.0, last_write_at=T0, override=True,
+                     inactive=False, write_from=21.0, device_step=1.0)
     assert ZoneMemory.from_dict(mem.to_dict()) == mem
     assert ZoneMemory.from_dict(None) == ZoneMemory()
 
@@ -249,33 +331,41 @@ def test_restart_mid_setback_continues_without_override() -> None:
     assert d.status is ZoneStatus.SETBACK and d.write is None
 
 
-# --- property: random plans and random user meddling -------------------------------------------
+# --- property: random plans, devices and user meddling ------------------------------------------
 
 
-@pytest.mark.parametrize("seed", range(40))
+@pytest.mark.parametrize("seed", range(60))
 def test_random_sequences_respect_bounds_and_rate_limit(seed: int) -> None:
     rng = random.Random(seed)
     settings = ZoneSettings(min_temp=rng.choice([16.0, 17.0, 18.0]), max_preheat_delta=rng.choice([0.0, 1.0, 1.5]))
-    t = Thermostat(rng.choice([19.0, 20.0, 21.0, 21.5]), ZoneController(settings))
+    initial = rng.choice([19.0, 20.0, 21.0, 21.5])
+    t = Thermostat(
+        initial, ZoneController(settings),
+        delay=rng.choice([0, 0, 1, 2]), device_step=rng.choice([None, None, 1.0]),
+    )
     offset, now = 0.0, T0
-    for i in range(200):
-        now += 15 * MIN
+    meddled = False
+    for _ in range(300):
+        now += 15 * MIN + timedelta(milliseconds=rng.randint(-200, 200))
         if rng.random() < 0.15:
             offset = rng.choice([-2.0, -1.5, -1.0, -0.5, 0.0, 0.5])
         if rng.random() < 0.03:
             t.target = rng.choice([18.0, 19.5, 20.0, 21.0, 22.0])  # someone else changes it
+            meddled = True
         plan_step = None if rng.random() < 0.05 else step(offset, at=now)
         enabled = rng.random() > 0.02
-        baseline_before = t.zone.memory.baseline
-        d = t.tick(plan_step, now, enabled=enabled, hvac_mode=rng.choice(["heat"] * 19 + ["off"]))
-        if d.write is not None:
-            base = t.zone.memory.baseline
-            assert base is not None
-            assert d.write >= min(settings.min_temp, base) - 1e-9
-            assert d.write <= base + settings.max_preheat_delta + 1e-9
-            if d.status is not ZoneStatus.DISABLED and baseline_before is not None:
-                previous = [w for w in t.writes[:-1]]
-                if previous:
-                    assert now - previous[-1][0] >= settings.min_change_interval
-    # Writes never happen while overridden or inactive.
-    assert all(isinstance(v, float) for _, v in t.writes)
+        mode = rng.choice(["heat"] * 19 + ["off"])
+        d = t.tick(plan_step, now, enabled=enabled, hvac_mode=mode)
+        if d.write is None:
+            continue
+        base = t.zone.memory.baseline
+        assert base is not None
+        assert mode == "heat"  # never writes to an inactive zone
+        assert d.status is not ZoneStatus.OVERRIDE
+        assert d.write >= min(settings.min_temp, base) - 1e-9
+        assert d.write <= base + settings.max_preheat_delta + 1e-9
+        if d.status is not ZoneStatus.DISABLED and len(t.writes) > 1:
+            assert now - t.writes[-2][0] >= settings.min_change_interval - timedelta(minutes=2)
+    if not meddled:
+        # Without anyone else touching it, the baseline never drifts.
+        assert t.zone.memory.baseline == initial

@@ -10,8 +10,8 @@ ends with green tests and is shippable on its own.
   resampling, planners, the thermal model and the cost model take plain data
   (dicts, dataclasses, aware datetimes) so they are unit-testable anywhere,
   including on Windows without the HA test harness. Only the thin HA glue
-  (`__init__.py`, `config_flow.py`, `controller.py`, entity platforms) imports
-  HA.
+  (`__init__.py`, `config_flow.py`, `runtime.py`, entity platforms) imports
+  HA; `controller/`, `settings.py`, `comfort.py` and `persistence.py` are pure.
 - `custom_components/thermoshift/__init__.py` imports HA only under
   `TYPE_CHECKING` or inside functions: Python runs it on every submodule
   import, so a top-level HA import would break the pure-logic tests.
@@ -54,19 +54,29 @@ ends with green tests and is shippable on its own.
 - Property tests use seeded `random` (no Hypothesis dependency).
 - `controller/zone.py` (pure): `ZoneController.evaluate(view, step, now,
   enabled)` returns a `ZoneDecision`; the runtime writes and then calls
-  `record_write`. Rules: baseline = the thermostat's own setpoint while we
-  aren't modifying it; a change while our setback/pre-heat is applied is a
-  manual override (zone pauses, the user's value becomes the baseline when the
-  plan returns to normal); echo grace after writes; one write per
-  `min_change_interval` except when disabled; restores ramp up by
-  `ramp_step`; hands off when off/unavailable/away/window open.
+  `record_write(value, now, previous)`. Rules: baseline = the thermostat's
+  own setpoint while we aren't modifying it; a change while our
+  setback/pre-heat is applied is a manual override (zone pauses, the user's
+  value becomes the baseline when the plan returns to normal). A write stays
+  pending while the device still shows the previous value (late echoes), and
+  a value within half a step or clamped to the device range is the device's
+  version of our write (its step is learned): a setback must never become the
+  baseline. One write per `min_change_interval` (2 min jitter tolerance)
+  except when disabled; restores ramp up by `ramp_step`; hands off unless
+  `hvac_mode == heat` (not `auto`: device schedules), no away preset, window
+  closed. The property test runs late/rounding devices and asserts the
+  baseline never drifts.
 - `runtime.py` (HA glue): re-plans every 15 min and on state changes of the
-  price sensor, thermostats and window sensors; always calls the planner with
-  `previous`, also without prices, so decided windows continue through a
-  price outage (e.g. after a restart). Repair issue `prices_unavailable`
-  after 15 min without usable prices. Unload restores every zone's baseline
-  without persisting `enabled=False`. State lives in `Store`
-  (`thermoshift.<entry_id>`): enabled, planner_key, days, zone memories.
+  price sensor, window sensors and relevant thermostat attributes; always
+  calls the planner with `previous`, also without prices, so decided windows
+  continue through a price outage (e.g. after a restart). If the comfort
+  schedule can't be read, the last good one is used, or nothing is re-planned.
+  Repair issue `prices_unavailable` after 15 min without usable prices.
+  Service calls have a timeout; each zone is isolated and retried after 5 min
+  on failure. Restore to baselines only when the entry is disabled or removed
+  (`async_remove_entry` also deletes the store); a reload continues from the
+  store. State lives in `Store` (`thermoshift.<entry_id>`): enabled,
+  planner_key, days, zone memories.
 - `settings.py` parses entry data + options (options win); `comfort.py`
   turns a `schedule.get_schedule` response into comfort windows for whole
   local days.

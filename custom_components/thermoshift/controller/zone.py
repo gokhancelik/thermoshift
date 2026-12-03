@@ -13,15 +13,25 @@ Rules (all tested):
 * **Manual override wins.** If the setpoint changes while a setback/pre-heat
   of ours is applied, and it wasn't our write, the zone pauses. The user's
   setpoint is kept; when the plan returns to normal it becomes the baseline.
-* **Echo grace.** Right after a write, state updates may still show the old
-  value; mismatches within ``write_grace`` are ignored.
+* **Write confirmation.** Devices report a write late (cloud polling, sleepy
+  TRVs) and may round or clamp it. A write stays *pending* while the device
+  still shows the value it had before (however long that takes; it is retried
+  after the rate limit). The first different value, if within
+  ``MAX_DEVICE_ROUNDING`` of what we wrote or clamped to the device's
+  min/max, is the device's version of our write; rounding teaches us the
+  device's real step. Anything else is someone else's change. So a late or rounded
+  echo is never mistaken for an override, and a setback can never become the
+  baseline.
 * **Rate limit.** At most one write per ``min_change_interval`` (default 30
-  min, compressor protection) — except when Thermoshift is disabled, which
-  restores the baseline immediately.
+  min, compressor protection; ``RATE_TOLERANCE`` absorbs timer jitter) —
+  except when Thermoshift is disabled, which restores the baseline
+  immediately.
 * **Gradual restore.** While below the baseline, the setpoint rises by at most
   ``ramp_step`` per write, also in fallback (stale prices).
-* **Hands off** when the zone is unavailable, not heating (``off``, cooling),
-  in an away preset, or its window is open.
+* **Hands off** when the zone is unavailable, not in ``heat`` mode (``off``,
+  ``auto`` follows the device's own schedule, ``heat_cool`` may be cooling),
+  in an away preset, or its window is open. ``restore_value`` still puts our
+  setpoint back when the integration is removed, unless the zone is ``off``.
 * **Bounds** from ``compute_target`` (``min_temp`` floor, max pre-heat) and
   the thermostat's own min/max and step.
 """
@@ -35,9 +45,11 @@ from typing import Any
 
 from ..planner import PlanStep, StepReason, compute_target, round_to_step
 
-ACTIVE_HVAC_MODES = frozenset({"heat", "heat_cool", "auto"})
+ACTIVE_HVAC_MODES = frozenset({"heat"})
 INACTIVE_PRESETS = frozenset({"away", "vacation", "holiday", "frost_protection"})
 _TOL = 0.01
+MAX_DEVICE_ROUNDING = 0.5  # half of a 1 °C step: the most a device rounds by
+RATE_TOLERANCE = timedelta(minutes=2)  # timer jitter around block boundaries
 
 
 class ZoneStatus(StrEnum):
@@ -90,7 +102,6 @@ class ZoneSettings:
     max_preheat_delta: float = 1.5  # max °C above the scheduled target
     excluded: bool = False  # opt out of setbacks (e.g. bathroom, nursery)
     min_change_interval: timedelta = timedelta(minutes=30)
-    write_grace: timedelta = timedelta(minutes=2)
     ramp_step: float = 0.5  # max rise per write while restoring
 
 
@@ -103,6 +114,10 @@ class ZoneMemory:
     last_write_at: datetime | None = None
     override: bool = False
     inactive: bool = False
+    # What the device showed when we wrote; None once the write is confirmed.
+    write_from: float | None = None
+    # Step learned from a device rounding our writes (when it doesn't report one).
+    device_step: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -111,6 +126,8 @@ class ZoneMemory:
             "last_write_at": self.last_write_at.isoformat() if self.last_write_at else None,
             "override": self.override,
             "inactive": self.inactive,
+            "write_from": self.write_from,
+            "device_step": self.device_step,
         }
 
     @classmethod
@@ -124,6 +141,8 @@ class ZoneMemory:
             last_write_at=datetime.fromisoformat(at) if at else None,
             override=bool(data.get("override", False)),
             inactive=bool(data.get("inactive", False)),
+            write_from=data.get("write_from"),
+            device_step=data.get("device_step"),
         )
 
 
@@ -152,9 +171,54 @@ class ZoneController:
         mem = self.memory
         return mem.last_written is not None and not _same(mem.last_written, mem.baseline)
 
-    def record_write(self, value: float, now: datetime) -> None:
+    def record_write(self, value: float, now: datetime, previous: float | None = None) -> None:
+        """Call after a successful write; ``previous`` is what the device showed."""
         self.memory.last_written = value
         self.memory.last_write_at = now
+        self.memory.write_from = previous
+
+    def restore_value(self, view: ThermostatView) -> float | None:
+        """Baseline to write when Thermoshift is removed or disabled.
+
+        Also for inactive zones (window open, away) that still show our value;
+        never for zones that are off or unavailable, to avoid switching them on.
+        """
+        mem = self.memory
+        if (
+            view.available
+            and view.hvac_mode not in (None, "off")
+            and self.modifying
+            and _same(view.target, mem.last_written)
+        ):
+            return mem.baseline
+        return None
+
+    def _rate_limited(self, now: datetime) -> bool:
+        last = self.memory.last_write_at
+        return last is not None and now - last < self.settings.min_change_interval - RATE_TOLERANCE
+
+    def _confirm_write(self, view: ThermostatView, target: float) -> bool:
+        """Settle a pending write. Returns True while still waiting for the device."""
+        mem = self.memory
+        if mem.write_from is None or mem.last_written is None:
+            return False
+        if _same(target, mem.last_written):
+            mem.write_from = None  # applied exactly
+            return False
+        if _same(target, mem.write_from):
+            return True  # not reported yet (or not applied: retried after the rate limit)
+        mem.write_from = None
+        diff = abs(target - mem.last_written)
+        if diff <= MAX_DEVICE_ROUNDING + _TOL:
+            # The device rounded our write: that is our value now.
+            mem.last_written = target
+            mem.device_step = max(mem.device_step or 0.0, 2 * diff)
+        elif _same(target, view.min_temp) or _same(target, view.max_temp):
+            mem.last_written = target  # clamped to the device's range
+        return False
+
+    def _step(self, view: ThermostatView) -> float:
+        return max(view.step, self.memory.device_step or 0.0)
 
     def evaluate(
         self,
@@ -180,9 +244,9 @@ class ZoneController:
         if mem.baseline is None:
             self._adopt(target)
 
-        in_grace = mem.last_write_at is not None and now - mem.last_write_at < self.settings.write_grace
+        pending = self._confirm_write(view, target)
         expected = mem.last_written if mem.last_written is not None else mem.baseline
-        if not in_grace and not _same(target, expected):
+        if not pending and not _same(target, expected):
             if self.modifying:
                 mem.override = True  # someone else changed our setback/pre-heat
             else:
@@ -214,29 +278,23 @@ class ZoneController:
                 step.offset,
                 min_temp=self.settings.min_temp,
                 max_above_scheduled=self.settings.max_preheat_delta,
-                step=view.step,
+                step=self._step(view),
             )
             status = _STATUS_FOR_REASON[step.reason]
 
         desired = self._clamp(desired, view, baseline)
         if not force and desired > target + _TOL and target < baseline - _TOL:
             # Restoring: never jump back up (backup heater / compressor boost).
-            ramp = max(self.settings.ramp_step, view.step)
-            desired = min(desired, round_to_step(target + ramp, view.step, toward=target))
+            device_step = self._step(view)
+            ramp = max(self.settings.ramp_step, device_step)
+            desired = min(desired, round_to_step(target + ramp, device_step, toward=target))
 
         decision = ZoneDecision(status, desired=desired, baseline=baseline, offset=desired - baseline)
         if _same(desired, target):
-            if _same(desired, baseline):
+            if _same(desired, baseline) and not pending:
                 mem.last_written = None  # back at the baseline: nothing of ours applied
             return decision
-        if in_grace and not force:
-            return ZoneDecision(status, desired=desired, baseline=baseline,
-                                offset=desired - baseline, rate_limited=True)
-        if (
-            not force
-            and mem.last_write_at is not None
-            and now - mem.last_write_at < self.settings.min_change_interval
-        ):
+        if not force and self._rate_limited(now):
             return ZoneDecision(status, desired=desired, baseline=baseline,
                                 offset=desired - baseline, rate_limited=True)
         return ZoneDecision(status, write=desired, desired=desired, baseline=baseline,
@@ -245,6 +303,7 @@ class ZoneController:
     def _adopt(self, target: float) -> None:
         self.memory.baseline = target
         self.memory.last_written = None
+        self.memory.write_from = None
 
     @staticmethod
     def _clamp(value: float, view: ThermostatView, baseline: float) -> float:

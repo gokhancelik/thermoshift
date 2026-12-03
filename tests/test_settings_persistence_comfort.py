@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -122,3 +122,22 @@ def test_comfort_windows_on_dst_day() -> None:
     weekly = {"sunday": [{"from": "00:00:00", "to": "24:00:00"}]}
     (window,) = comfort_windows(weekly, AMS, date(2026, 3, 29), 1)
     assert window.end - window.start == timedelta(hours=23)
+
+
+def test_comfort_windows_from_time_objects_as_the_service_returns() -> None:
+    """Review finding: HA returns time objects, with 24:00 as time.max."""
+    weekly = {
+        "wednesday": [{"from": time(7, 0), "to": time.max}],
+        "thursday": [{"from": time(6, 30), "to": time(22, 0)}],
+    }
+    assert comfort_windows(weekly, AMS, date(2026, 12, 2), 2) == [
+        Window(_local(2026, 12, 2, 7), _local(2026, 12, 3, 0)),
+        Window(_local(2026, 12, 3, 6, 30), _local(2026, 12, 3, 22)),
+    ]
+
+
+def test_comfort_windows_skip_malformed_blocks() -> None:
+    weekly = {"wednesday": [{"from": "nonsense", "to": "22:00"}, {"to": "22:00"}, {"from": "08:00:00", "to": "09:00:00"}]}
+    assert comfort_windows(weekly, AMS, date(2026, 12, 2), 1) == [
+        Window(_local(2026, 12, 2, 8), _local(2026, 12, 2, 9)),
+    ]

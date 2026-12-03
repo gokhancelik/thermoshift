@@ -2,9 +2,11 @@
 
 ``schedule.get_schedule`` returns a weekly layout per entity::
 
-    {"monday": [{"from": "07:00:00", "to": "22:00:00"}], "tuesday": [], ...}
+    {"monday": [{"from": time(7, 0), "to": time(22, 0)}], "tuesday": [], ...}
 
-``to`` may be ``"24:00:00"`` (or ``"00:00:00"``) for "until midnight".
+Values are ``datetime.time`` objects; "until midnight" is ``time.max``
+(HA stores ``24:00`` that way). Strings (``"07:00:00"``, ``"24:00:00"``)
+are accepted too, and an end of ``00:00`` also means midnight.
 """
 
 from __future__ import annotations
@@ -18,12 +20,21 @@ from .planner import Window
 WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 
 
+_END_OF_DAY = time(23, 59, 59)
+
+
 def _parse_time(value: Any) -> time | None:
-    """Return a time, or None for end-of-day (24:00 / 00:00 as an end)."""
-    text = str(value)
-    if text.startswith("24:"):
+    """Return a time, or None for end-of-day (24:00 / time.max)."""
+    if isinstance(value, time):
+        moment = value
+    else:
+        text = str(value)
+        if text.startswith("24:"):
+            return None
+        moment = time.fromisoformat(text)
+    if moment >= _END_OF_DAY:
         return None
-    return time.fromisoformat(text)
+    return moment.replace(tzinfo=None)
 
 
 def _at(day: date, moment: time | None, tz: tzinfo) -> datetime:
@@ -44,8 +55,11 @@ def comfort_windows(
     for offset in range(days):
         day = first_day + timedelta(days=offset)
         for block in weekly.get(WEEKDAYS[day.weekday()], ()) or ():
-            start_time = _parse_time(block.get("from"))
-            end_time = _parse_time(block.get("to"))
+            try:
+                start_time = _parse_time(block.get("from"))
+                end_time = _parse_time(block.get("to"))
+            except (AttributeError, TypeError, ValueError):
+                continue
             if start_time is None:
                 continue
             if end_time is not None and end_time <= start_time:
