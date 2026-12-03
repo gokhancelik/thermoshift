@@ -64,9 +64,9 @@
       },
       "zone_confirm": {
         "title": "Check this thermostat",
-        "description": "Only add `{entity_id}` if it is a room thermostat or radiator valve.",
+        "description": "Only add `{entity_id}` if it is a room thermostat or radiator valve. Leave the box unticked to go back.",
         "data": {
-          "confirm": "It is a room thermostat: add it anyway"
+          "confirm": "Add it anyway"
         }
       }
     },
@@ -221,9 +221,9 @@
       },
       "zone_confirm": {
         "title": "Check this thermostat",
-        "description": "Only add `{entity_id}` if it is a room thermostat or radiator valve.",
+        "description": "Only add `{entity_id}` if it is a room thermostat or radiator valve. Leave the box unticked to go back.",
         "data": {
-          "confirm": "It is a room thermostat: add it anyway"
+          "confirm": "Add it anyway"
         }
       }
     },

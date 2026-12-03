@@ -44,7 +44,7 @@ from .controller import ThermostatView, ZoneController, ZoneDecision, ZoneMemory
 from .persistence import deserialize_days, serialize_days
 from .planner import DayDecisions, PeakSetbackPlanner, Plan, PlanRequest, Window
 from .price_source import PriceAdapter, PriceSlot, PriceSourceError, build_adapter, read_slots
-from .settings import EntryConfig, ZoneConfig, parse_entry
+from .settings import CONF_CLIMATE_ENTITY, CONF_ZONES, EntryConfig, ZoneConfig, parse_entry
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -269,12 +269,14 @@ class ThermoshiftRuntime:
                 _LOGGER.exception("Restoring removed zone %s failed", entity_id)
 
     def _zones_of_other_entries(self) -> set[str]:
-        return {
-            zone.climate_entity
-            for entry in self.hass.config_entries.async_entries(DOMAIN)
-            if entry.entry_id != self.entry.entry_id
-            for zone in parse_entry(entry.data, entry.options).zones
-        }
+        used: set[str] = set()
+        for entry in self.hass.config_entries.async_entries(DOMAIN):
+            if entry.entry_id == self.entry.entry_id:
+                continue
+            for zone in {**entry.data, **entry.options}.get(CONF_ZONES) or []:
+                if isinstance(zone, dict) and zone.get(CONF_CLIMATE_ENTITY):
+                    used.add(zone[CONF_CLIMATE_ENTITY])  # raw read: a broken entry can't stop us
+        return used
 
     async def _async_release_zone(self, entity_id: str, memory: ZoneMemory, now: datetime) -> bool:
         """One restore attempt; True when there is nothing left to do.

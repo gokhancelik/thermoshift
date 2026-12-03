@@ -299,7 +299,8 @@ class _Steps:
             return await self._async_accept_zone(zone, self._pending_add_another)
         origin = self._zone_origin
         return self._zone_form(
-            origin, None, {}, add_another=origin == "zone", suggested=zone,
+            origin, None, {}, add_another=origin == "zone",
+            suggested={**zone, ADD_ANOTHER: self._pending_add_another},
             optional_climate=origin == "zone" and bool(getattr(self, "_zones", [])),
         )
 
