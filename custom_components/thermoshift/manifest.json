@@ -1,0 +1,14 @@
+{
+  "domain": "thermoshift",
+  "name": "Thermoshift",
+  "codeowners": ["@gokhancelik"],
+  "config_flow": true,
+  "dependencies": ["weather"],
+  "documentation": "https://github.com/gokhancelik/thermoshift",
+  "integration_type": "service",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/gokhancelik/thermoshift/issues",
+  "requirements": [],
+  "single_config_entry": false,
+  "version": "0.0.1"
+}
