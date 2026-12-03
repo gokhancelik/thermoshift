@@ -10,8 +10,8 @@ ends with green tests and is shippable on its own.
   resampling, planners, the thermal model and the cost model take plain data
   (dicts, dataclasses, aware datetimes) so they are unit-testable anywhere,
   including on Windows without the HA test harness. Only the thin HA glue
-  (`__init__.py`, `config_flow.py`, `controller.py`, entity platforms) imports
-  HA.
+  (`__init__.py`, `config_flow.py`, `runtime.py`, entity platforms) imports
+  HA; `controller/`, `settings.py`, `comfort.py` and `persistence.py` are pure.
 - `custom_components/thermoshift/__init__.py` imports HA only under
   `TYPE_CHECKING` or inside functions: Python runs it on every submodule
   import, so a top-level HA import would break the pure-logic tests.
@@ -52,6 +52,43 @@ ends with green tests and is shippable on its own.
 - Decided windows and recovery continue where prices are missing (steps with
   `price=None`); in other gaps the controller uses the plain schedule.
 - Property tests use seeded `random` (no Hypothesis dependency).
+- `controller/zone.py` (pure): `ZoneController.evaluate(view, step, now,
+  enabled)` returns a `ZoneDecision`; the runtime writes and then calls
+  `record_write(value, now, previous)`. Rules: baseline = the thermostat's
+  own setpoint while we aren't modifying it; a change while our
+  setback/pre-heat is applied is a manual override (zone pauses, the user's
+  value becomes the baseline when the plan returns to normal). A write (also
+  a failed/timed-out one: devices often apply it anyway) stays pending while
+  the device still shows the previous value (late echoes; expires after 1 h
+  once the plan no longer wants it). Our value rounded onto a coarser 0.5/1 °C
+  grid, or clamped to the device range, is the device's version of our write
+  (its step is learned, only if it reports none); anything else is someone
+  else's. Back from inactive showing our pending write's old value keeps
+  tracking (never adopted). A confirmed write counts for the rate limit from
+  when it was sent. A setback must
+  never become the baseline. One write per `min_change_interval` minus a
+  2 min jitter tolerance (28 min by default), except when disabled; a
+  failed write is retried after 5 min; recovery never lowers a setpoint; restores ramp up by `ramp_step`; hands off unless
+  `hvac_mode == heat` (not `auto`: device schedules), no away preset, window
+  closed. The property test runs late/rounding devices and asserts the
+  baseline never drifts.
+- `runtime.py` (HA glue): re-plans every 15 min and on state changes of the
+  price sensor, window sensors and relevant thermostat attributes; always
+  calls the planner with `previous`, also without prices, so decided windows
+  continue through a price outage (e.g. after a restart). If the comfort
+  schedule can't be read, the last good one is used, or nothing is re-planned.
+  Repair issue `prices_unavailable` after 15 min without usable prices.
+  Service calls have a timeout; each zone is isolated and retried after 5 min
+  on failure. Restore to baselines only when the entry is disabled or removed
+  (`async_remove_entry` also deletes the store); a reload continues from the
+  store. Inactive zones are restored only if heating with an open window
+  (writing in a preset may cancel it). `async_stop` takes the cycle lock, so
+  a running cycle's writes are saved before a reload/removal reads them. State lives in `Store` (`thermoshift.<entry_id>`): enabled,
+  planner_key, days, zone memories.
+- `settings.py` parses entry data + options (options win); `comfort.py`
+  turns a `schedule.get_schedule` response into comfort windows for whole
+  local days.
+- CI runs the tests on every branch push; HA-harness tests only run there.
 
 ## Design rules
 
@@ -89,7 +126,7 @@ pytest tests/test_<name>.py -v
 
 ## CI / Validation
 
-- `.github/workflows/test.yaml` — pytest on push/PR (Python 3.12, 3.13).
+- `.github/workflows/test.yaml` — pytest on push/PR (Python 3.13: older Pythons get an HA older than the hacs.json minimum).
 - `.github/workflows/validate.yaml` — hassfest + HACS validation.
 - **hassfest** requires `manifest.json` keys in order: `domain`, `name`, then
   alphabetically. `tests/test_manifest.py` checks this locally.

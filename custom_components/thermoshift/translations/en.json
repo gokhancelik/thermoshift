@@ -6,5 +6,11 @@
         "description": "Set up Thermoshift."
       }
     }
+  },
+  "issues": {
+    "prices_unavailable": {
+      "title": "Thermoshift has no usable electricity prices",
+      "description": "The price sensor `{entity_id}` has not provided upcoming prices for a while. Setbacks that were already decided continue, but Thermoshift plans no new ones, and zones without a plan follow their own schedule. Check that the sensor is available and still lists future prices."
+    }
   }
 }

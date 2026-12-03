@@ -1,0 +1,380 @@
+"""Home Assistant glue: read inputs, plan, apply, persist (thin layer).
+
+All decisions are made by the pure modules (``price_source``, ``planner``,
+``controller``); this class only moves data between them and HA:
+
+* re-plans every 15 minutes and whenever the price sensor, a window sensor or
+  a relevant attribute of a zone's thermostat changes;
+* applies each zone's decision with ``climate.set_temperature`` (with a
+  timeout; a failing zone is retried after ``RETRY_DELAY`` and never stops
+  the other zones);
+* persists planner decisions and zone memory with ``Store`` so a restart or
+  reload continues the current setback instead of re-deciding it;
+* keeps already-decided windows (setback, pre-heat, recovery) going while the
+  price sensor is briefly unavailable, e.g. right after a restart;
+* raises a repair issue when prices stay unavailable, while zones without a
+  valid plan step fall back to their own schedule;
+* restores every zone's own setpoint when the entry is disabled or removed
+  (not on a reload: persisted memory continues from where it was).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Mapping
+from datetime import datetime, timedelta, tzinfo
+from typing import TYPE_CHECKING, Any
+
+from homeassistant.const import ATTR_ENTITY_ID, ATTR_TEMPERATURE, STATE_ON
+from homeassistant.core import Event, EventStateChangedData, HomeAssistant, State, callback
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.helpers.event import (
+    async_track_state_change_event,
+    async_track_time_change,
+)
+from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
+
+from .comfort import comfort_windows
+from .const import DOMAIN
+from .controller import ThermostatView, ZoneController, ZoneDecision, ZoneMemory, ZoneStatus
+from .persistence import deserialize_days, serialize_days
+from .planner import DayDecisions, PeakSetbackPlanner, Plan, PlanRequest, Window
+from .price_source import PriceAdapter, PriceSlot, PriceSourceError, build_adapter, read_slots
+from .settings import EntryConfig, ZoneConfig, parse_entry
+
+if TYPE_CHECKING:
+    from homeassistant.config_entries import ConfigEntry
+
+_LOGGER = logging.getLogger(__name__)
+
+STORAGE_VERSION = 1
+SAVE_DELAY = 10  # seconds
+ISSUE_NO_PRICES = "prices_unavailable"
+ISSUE_DELAY = timedelta(minutes=15)  # tolerate short outages (restarts)
+COMFORT_DAYS = 3  # yesterday, today, tomorrow (whole days, see AGENTS.md)
+SERVICE_TIMEOUT = 30  # seconds
+RETRY_DELAY = timedelta(minutes=5)  # after a failed write
+# Thermostat attributes that matter to the controller (others, like the
+# current temperature, change constantly and don't need a new cycle).
+RELEVANT_CLIMATE_ATTRS = (ATTR_TEMPERATURE, "min_temp", "max_temp", "target_temp_step", "preset_mode")
+
+
+def signal_update(entry_id: str) -> str:
+    return f"{DOMAIN}_update_{entry_id}"
+
+
+def storage_key(entry_id: str) -> str:
+    return f"{DOMAIN}.{entry_id}"
+
+
+def _float(value: Any) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def thermostat_view(state: State | None, window: State | None) -> ThermostatView:
+    if state is None:
+        return ThermostatView(available=False, hvac_mode=None, target=None)
+    attrs = state.attributes
+    return ThermostatView(
+        available=state.state not in ("unavailable", "unknown"),
+        hvac_mode=state.state,
+        target=_float(attrs.get(ATTR_TEMPERATURE)),
+        min_temp=_float(attrs.get("min_temp")),
+        max_temp=_float(attrs.get("max_temp")),
+        step=_float(attrs.get("target_temp_step")) or 0.5,
+        step_reported=bool(_float(attrs.get("target_temp_step"))),
+        preset_mode=attrs.get("preset_mode"),
+        window_open=window is not None and window.state == STATE_ON,
+    )
+
+
+def climate_change_is_relevant(old: State | None, new: State | None) -> bool:
+    if old is None or new is None or old.state != new.state:
+        return True
+    return any(old.attributes.get(a) != new.attributes.get(a) for a in RELEVANT_CLIMATE_ATTRS)
+
+
+class ThermoshiftRuntime:
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+        self.hass = hass
+        self.entry = entry
+        self.config: EntryConfig = parse_entry(entry.data, entry.options)
+        self.planner = PeakSetbackPlanner(self.config.planner)
+        self.adapter: PriceAdapter | None = None
+        if self.config.price_adapter:
+            self.adapter = build_adapter(self.config.price_adapter, self.tz)
+        self.zones: dict[str, ZoneController] = {
+            zone.climate_entity: ZoneController(zone.settings) for zone in self.config.zones
+        }
+        self.decisions: dict[str, ZoneDecision] = {}
+        self.plan: Plan | None = None
+        self.enabled = True
+        self.price_error: str | None = None
+        self._price_error_since: datetime | None = None
+        self._days: DayDecisions | None = None
+        self._weekly: Mapping[str, Any] | None = None  # last good schedule
+        self._retry_at: dict[str, datetime] = {}
+        self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, storage_key(entry.entry_id))
+        self._lock = asyncio.Lock()
+        self._unsubs: list[Any] = []
+        self._stopped = False
+
+    @property
+    def tz(self) -> tzinfo:
+        return dt_util.get_default_time_zone()
+
+    @property
+    def issue_id(self) -> str:
+        return f"{ISSUE_NO_PRICES}_{self.entry.entry_id}"
+
+    # --- lifecycle -------------------------------------------------------------------
+
+    async def async_start(self) -> None:
+        """Load state, subscribe and run the first cycle; cleans up if that fails."""
+        try:
+            await self._async_load()
+            climates = [zone.climate_entity for zone in self.config.zones]
+            others = [zone.window_entity for zone in self.config.zones if zone.window_entity]
+            if self.config.price_entity:
+                others.append(self.config.price_entity)
+            if climates:
+                self._unsubs.append(
+                    async_track_state_change_event(self.hass, climates, self._handle_climate_event)
+                )
+            if others:
+                self._unsubs.append(
+                    async_track_state_change_event(self.hass, others, self._handle_state_event)
+                )
+            self._unsubs.append(
+                async_track_time_change(self.hass, self._handle_tick, minute=(0, 15, 30, 45), second=5)
+            )
+            await self.async_update()
+        except BaseException:
+            self._unsubscribe()
+            self._stopped = True
+            raise
+
+    async def async_stop(self, *, restore: bool) -> None:
+        """Stop listening. With ``restore``, put every zone back on its baseline.
+
+        Waits for a running cycle (bounded by the service timeouts), so the
+        saved state includes its writes before a reload or removal reads it.
+        """
+        self._unsubscribe()
+        async with self._lock:
+            if restore and not self._stopped:
+                await self._async_cycle(restore=True)
+            self._stopped = True
+            ir.async_delete_issue(self.hass, DOMAIN, self.issue_id)
+            await self._store.async_save(self._data_to_save())
+
+    async def async_restore_and_remove(self) -> None:
+        """For a removed entry: restore zones from the stored memory, delete the store."""
+        try:
+            async with self._lock:
+                await self._async_load()
+                await self._async_cycle(restore=True)
+                self._stopped = True
+        finally:
+            ir.async_delete_issue(self.hass, DOMAIN, self.issue_id)
+            await self._store.async_remove()
+
+    async def async_set_enabled(self, enabled: bool) -> None:
+        self.enabled = enabled
+        await self.async_update()
+
+    def _unsubscribe(self) -> None:
+        for unsub in self._unsubs:
+            unsub()
+        self._unsubs.clear()
+
+    @callback
+    def _handle_climate_event(self, event: Event[EventStateChangedData]) -> None:
+        if climate_change_is_relevant(event.data["old_state"], event.data["new_state"]):
+            self._schedule_update()
+
+    @callback
+    def _handle_state_event(self, event: Event[EventStateChangedData]) -> None:
+        self._schedule_update()
+
+    @callback
+    def _handle_tick(self, now: datetime) -> None:
+        self._schedule_update()
+
+    @callback
+    def _schedule_update(self) -> None:
+        if not self._stopped:
+            # Tracked by the entry: unload waits for it (it returns early once stopped).
+            self.entry.async_create_task(self.hass, self.async_update(), f"{DOMAIN} update")
+
+    # --- the cycle ------------------------------------------------------------------------
+
+    async def async_update(self) -> None:
+        async with self._lock:
+            if self._stopped:
+                return  # queued before the stop
+            await self._async_cycle(restore=False)
+            self._store.async_delay_save(self._data_to_save, SAVE_DELAY)
+        async_dispatcher_send(self.hass, signal_update(self.entry.entry_id))
+
+    async def _async_cycle(self, *, restore: bool) -> None:
+        """One control cycle (caller holds the lock). ``restore`` puts zones
+        back on their baseline (disable / removal) without changing the
+        persisted enabled switch."""
+        now = dt_util.utcnow()
+        enabled = self.enabled and not restore
+        if enabled:
+            await self._async_replan(now)
+        step = self.plan.step_at(now) if self.plan else None
+        self._update_issue(now, enabled)
+
+        for zone in self.config.zones:
+            try:
+                await self._async_update_zone(zone, step, now, enabled=enabled, restore=restore)
+            except Exception:  # one broken zone must not stop the others
+                _LOGGER.exception("Updating %s failed", zone.climate_entity)
+
+    async def _async_replan(self, now: datetime) -> None:
+        prices = self._read_prices(now)
+        comfort, comfort_ok = await self._async_comfort_windows(now)
+        if not comfort_ok:
+            return  # unknown comfort hours: keep the last plan, decide nothing new
+        # Without prices the planner still continues decided windows
+        # (they were made from valid data) from ``previous``.
+        self.plan = self.planner.plan(
+            PlanRequest(prices or [], self.tz, now, comfort_windows=comfort, previous=self._days)
+        )
+        self._days = dict(self.plan.days)
+
+    async def _async_update_zone(
+        self, zone: ZoneConfig, step: Any, now: datetime, *, enabled: bool, restore: bool
+    ) -> None:
+        entity_id = zone.climate_entity
+        controller = self.zones[entity_id]
+        window = self.hass.states.get(zone.window_entity) if zone.window_entity else None
+        view = thermostat_view(self.hass.states.get(entity_id), window)
+        decision = controller.evaluate(view, step, now, enabled=enabled)
+        if restore and decision.status is ZoneStatus.INACTIVE:
+            # Window open / away: still take our setpoint back off the device.
+            value = controller.restore_value(view)
+            if value is not None:
+                decision = ZoneDecision(ZoneStatus.DISABLED, write=value, desired=value, baseline=value)
+        self.decisions[entity_id] = decision
+        if decision.write is None:
+            return
+        retry_at = self._retry_at.get(entity_id)
+        if retry_at is not None and now < retry_at and not restore:
+            return
+        if await self._async_write(entity_id, decision.write):
+            self._retry_at.pop(entity_id, None)
+            controller.record_write(decision.write, now, previous=view.target)
+        else:
+            # The device may still apply it (slow cloud calls): keep it pending.
+            controller.record_failed_write(decision.write, now, previous=view.target)
+            self._retry_at[entity_id] = now + RETRY_DELAY
+
+    def _read_prices(self, now: datetime) -> list[PriceSlot] | None:
+        if self.adapter is None or not self.config.price_entity:
+            self._set_price_error("not_configured", now)
+            return None
+        try:
+            slots = read_slots(self.adapter, self.hass.states.get(self.config.price_entity))
+        except PriceSourceError as err:
+            if self.price_error != err.code:
+                _LOGGER.warning("Price sensor %s: %s", self.config.price_entity, err)
+            self._set_price_error(err.code, now)
+            return None
+        if not any(slot.end > now for slot in slots):
+            self._set_price_error("stale", now)  # only past prices: never plan on them
+            return None
+        self.price_error = None
+        self._price_error_since = None
+        return slots
+
+    def _set_price_error(self, code: str, now: datetime) -> None:
+        if self.price_error is None:
+            self._price_error_since = now
+        self.price_error = code
+
+    async def _async_comfort_windows(self, now: datetime) -> tuple[list[Window] | None, bool]:
+        """Comfort windows and whether they are known (False: don't re-plan)."""
+        entity_id = self.config.schedule_entity
+        if not entity_id:
+            return None, True
+        try:
+            async with asyncio.timeout(SERVICE_TIMEOUT):
+                response = await self.hass.services.async_call(
+                    "schedule", "get_schedule", {ATTR_ENTITY_ID: entity_id},
+                    blocking=True, return_response=True,
+                )
+            self._weekly = (response or {})[entity_id]
+        except Exception as err:  # noqa: BLE001 - any failure: use the last good schedule
+            if self._weekly is None:
+                _LOGGER.warning("Cannot read schedule %s: %s", entity_id, err)
+                return None, False
+            _LOGGER.debug("Cannot read schedule %s, using the last one: %s", entity_id, err)
+        first_day = now.astimezone(self.tz).date() - timedelta(days=1)
+        return comfort_windows(self._weekly, self.tz, first_day, COMFORT_DAYS), True
+
+    async def _async_write(self, entity_id: str, temperature: float) -> bool:
+        try:
+            async with asyncio.timeout(SERVICE_TIMEOUT):
+                await self.hass.services.async_call(
+                    "climate", "set_temperature",
+                    {ATTR_ENTITY_ID: entity_id, ATTR_TEMPERATURE: temperature},
+                    blocking=True,
+                )
+        except (HomeAssistantError, TimeoutError) as err:
+            _LOGGER.warning("Setting %s to %s failed: %s", entity_id, temperature, err)
+            return False
+        except Exception:
+            _LOGGER.exception("Setting %s to %s failed", entity_id, temperature)
+            return False
+        return True
+
+    def _update_issue(self, now: datetime, enabled: bool) -> None:
+        broken = (
+            self.config.price_entity is not None
+            and self.price_error is not None
+            and self._price_error_since is not None
+            and now - self._price_error_since >= ISSUE_DELAY
+        )
+        if broken and enabled and self.config.zones:
+            ir.async_create_issue(
+                self.hass, DOMAIN, self.issue_id,
+                is_fixable=False,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key=ISSUE_NO_PRICES,
+                translation_placeholders={"entity_id": self.config.price_entity or ""},
+            )
+        else:
+            ir.async_delete_issue(self.hass, DOMAIN, self.issue_id)
+
+    # --- persistence ------------------------------------------------------------------------
+
+    def _data_to_save(self) -> dict[str, Any]:
+        return {
+            "enabled": self.enabled,
+            "planner_key": self.config.planner_key,
+            "days": serialize_days(self._days or {}),
+            "zones": {eid: c.memory.to_dict() for eid, c in self.zones.items()},
+        }
+
+    async def _async_load(self) -> None:
+        data = await self._store.async_load() or {}
+        self.enabled = bool(data.get("enabled", True))
+        if data.get("planner_key") == self.config.planner_key:
+            self._days = deserialize_days(data.get("days"))  # options unchanged
+        for entity_id, raw in (data.get("zones") or {}).items():
+            if entity_id in self.zones:
+                try:
+                    self.zones[entity_id].memory = ZoneMemory.from_dict(raw)
+                except (AttributeError, TypeError, ValueError):
+                    _LOGGER.warning("Ignoring corrupt stored state for %s", entity_id)
