@@ -247,7 +247,10 @@ if HAS_HA_FIXTURES:
         entry, _ = await setup_entry(hass, freezer, data, calls=calls)
         assert [(c.data["entity_id"], c.data["temperature"]) for c in calls] == [(CLIMATE2, 19.0)]
         runtime = entry.runtime_data
-        assert runtime.zones[CLIMATE].memory.last_written is None  # not recorded
+        memory = runtime.zones[CLIMATE].memory
+        # Pending (the device may still apply it), but the rate limit didn't start.
+        assert memory.last_written == 19.0 and memory.write_from == 21.0
+        assert memory.last_write_at is None
         # A state event right after does not hammer the failing device.
         set_thermostat(hass, 21.0, current_temperature=20.0)
         set_thermostat(hass, 20.9)
