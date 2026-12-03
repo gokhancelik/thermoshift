@@ -23,7 +23,9 @@ Rules (all tested):
   device's min/max; anything else is someone else's change. A pending write
   the plan no longer wants is dropped after ``PENDING_EXPIRY`` (not sooner: a
   late echo after the plan returned to normal must still count as ours). (A user who sets the old value back
-  before a late echo arrives is indistinguishable from "not applied yet".) So a late or rounded
+  before a late echo arrives is indistinguishable from "not applied yet". A
+  device that reports a finer step than it really uses looks like a user
+  changing our write, so the zone pauses until the event ends.) So a late or rounded
   echo is never mistaken for an override, and a setback can never become the
   baseline.
 * **Rate limit.** At most one write per ``min_change_interval`` (default 30

@@ -89,7 +89,7 @@ def thermostat_view(state: State | None, window: State | None) -> ThermostatView
         min_temp=_float(attrs.get("min_temp")),
         max_temp=_float(attrs.get("max_temp")),
         step=_float(attrs.get("target_temp_step")) or 0.5,
-        step_reported=_float(attrs.get("target_temp_step")) is not None,
+        step_reported=bool(_float(attrs.get("target_temp_step"))),
         preset_mode=attrs.get("preset_mode"),
         window_open=window is not None and window.state == STATE_ON,
     )
