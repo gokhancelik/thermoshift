@@ -27,6 +27,31 @@ ends with green tests and is shippable on its own.
   each state change. Error `code`s are the config-flow error keys;
   `sensor_unavailable` is transient (keep the last plan until it is stale).
 - Items with a `None` price or start become gaps; only malformed values raise.
+- `planner/`: a `Planner` turns a `PlanRequest` (15-min prices, local tz,
+  optional comfort windows) into a `Plan` of per-slot **offsets** (°C relative
+  to the zone's own scheduled target) plus `peak_windows`. `targets.compute_target`
+  turns an offset into a setpoint and holds the safety bounds (`min_temp`
+  floor, max pre-heat above schedule, thermostat step rounding that never
+  crosses the scheduled value; offset 0 = untouched).
+- `PeakSetbackPlanner` works in blocks of `recovery_interval` (15, 30 or
+  60 min, default 30) aligned to **local midnight**: peaks, recovery steps
+  and pre-heat all change on block boundaries, so setpoint changes are never
+  closer together (heat-pump compressor protection). Selection is per local
+  calendar day; a day whose peak isn't `min_price_difference` above the day
+  average gets no setback; a new day's window can't start inside the
+  previous day's recovery.
+- **Stability:** `Plan.days` (per-day `DayDecision`: peaks, pre-heats,
+  `complete`) must be passed back as `PlanRequest.previous`; the controller
+  persists it across restarts and drops it when planner options change. A
+  decision is frozen once one of its windows has started, or once its day
+  has begun if it was made from the complete day. Partial-data decisions
+  keep being re-made, so short-horizon sensors still find the real peak.
+  Past days are pruned once their recovery no longer reaches today.
+  `complete` only reflects prices, so the controller must pass comfort
+  windows covering at least every whole day in the price horizon.
+- Decided windows and recovery continue where prices are missing (steps with
+  `price=None`); in other gaps the controller uses the plain schedule.
+- Property tests use seeded `random` (no Hypothesis dependency).
 
 ## Design rules
 
