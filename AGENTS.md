@@ -57,12 +57,15 @@ ends with green tests and is shippable on its own.
   `record_write(value, now, previous)`. Rules: baseline = the thermostat's
   own setpoint while we aren't modifying it; a change while our
   setback/pre-heat is applied is a manual override (zone pauses, the user's
-  value becomes the baseline when the plan returns to normal). A write stays
-  pending while the device still shows the previous value (late echoes), and
-  a value within half a step or clamped to the device range is the device's
-  version of our write (its step is learned): a setback must never become the
-  baseline. One write per `min_change_interval` (2 min jitter tolerance)
-  except when disabled; restores ramp up by `ramp_step`; hands off unless
+  value becomes the baseline when the plan returns to normal). A write (also
+  a failed/timed-out one: devices often apply it anyway) stays pending while
+  the device still shows the previous value (late echoes; expires after 1 h
+  once the plan no longer wants it). Our value rounded onto a coarser 0.5/1 °C
+  grid, or clamped to the device range, is the device's version of our write
+  (its step is learned); anything else is someone else's. A setback must
+  never become the baseline. One write per `min_change_interval` minus a
+  2 min jitter tolerance (28 min by default), except when disabled; a
+  failed write is retried after 5 min; recovery never lowers a setpoint; restores ramp up by `ramp_step`; hands off unless
   `hvac_mode == heat` (not `auto`: device schedules), no away preset, window
   closed. The property test runs late/rounding devices and asserts the
   baseline never drifts.
@@ -75,7 +78,9 @@ ends with green tests and is shippable on its own.
   Service calls have a timeout; each zone is isolated and retried after 5 min
   on failure. Restore to baselines only when the entry is disabled or removed
   (`async_remove_entry` also deletes the store); a reload continues from the
-  store. State lives in `Store` (`thermoshift.<entry_id>`): enabled,
+  store. Inactive zones are restored only if heating with an open window
+  (writing in a preset may cancel it). `async_stop` takes the cycle lock, so
+  a running cycle's writes are saved before a reload/removal reads them. State lives in `Store` (`thermoshift.<entry_id>`): enabled,
   planner_key, days, zone memories.
 - `settings.py` parses entry data + options (options win); `comfort.py`
   turns a `schedule.get_schedule` response into comfort windows for whole

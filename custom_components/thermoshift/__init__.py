@@ -39,9 +39,16 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Entry deleted: put thermostats back on their own setpoints, drop the store."""
-    from .runtime import ThermoshiftRuntime
+    from homeassistant.helpers.storage import Store
 
-    await ThermoshiftRuntime(hass, entry).async_restore_and_remove()
+    from .runtime import STORAGE_VERSION, ThermoshiftRuntime, storage_key
+
+    try:
+        runtime = ThermoshiftRuntime(hass, entry)
+    except Exception:  # broken config: at least don't leave the store behind
+        await Store(hass, STORAGE_VERSION, storage_key(entry.entry_id)).async_remove()
+        raise
+    await runtime.async_restore_and_remove()
 
 
 async def _async_reload(hass: HomeAssistant, entry: ConfigEntry) -> None:

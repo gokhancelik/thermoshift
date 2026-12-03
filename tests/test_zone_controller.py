@@ -41,8 +41,9 @@ class Thermostat:
 
     def __init__(
         self, target: float, controller: ZoneController | None = None,
-        *, delay: int = 0, device_step: float | None = None,
+        *, delay: int = 0, device_step: float | None = None, failures: random.Random | None = None,
     ) -> None:
+        self.failures = failures  # random failed writes (half of them still reach the device)
         self.target = target
         self.zone = controller or ZoneController()
         self.writes: list[tuple[datetime, float]] = []
@@ -63,6 +64,11 @@ class Thermostat:
             self.target = self._pending.pop(0)[1]
         decision = self.zone.evaluate(view(self.target, **kw), plan_step, now, enabled=enabled)
         if decision.write is not None:
+            if self.failures and self.failures.random() < 0.2:
+                self.zone.record_failed_write(decision.write, now, previous=self.target)
+                if self.failures.random() < 0.5:
+                    self.target = self._apply(decision.write)  # applied anyway
+                return decision
             self.writes.append((now, decision.write))
             self.zone.record_write(decision.write, now, previous=self.target)
             if self.delay:
@@ -235,6 +241,65 @@ def test_late_echo_after_plan_returned_to_normal() -> None:
     assert t.tick(step(0), T0 + 20 * 15 * MIN).status is ZoneStatus.NORMAL
 
 
+def test_failed_write_that_reaches_the_device_is_still_ours() -> None:
+    """Review finding: a timed-out write that applied anyway became the baseline."""
+    zone = ZoneController()
+    d = zone.evaluate(view(20.0), step(-2.0), T0)
+    zone.record_failed_write(d.write, T0, previous=20.0)
+    d = zone.evaluate(view(18.0), step(-2.0), T0 + MIN)
+    assert d.status is ZoneStatus.SETBACK and d.write is None
+    assert zone.memory.baseline == 20.0 and zone.memory.last_written == 18.0
+
+
+def test_failed_write_is_retried_without_waiting_for_the_rate_limit() -> None:
+    zone = ZoneController()
+    zone.evaluate(view(20.0), step(-2.0), T0)
+    zone.record_failed_write(18.0, T0, previous=20.0)
+    assert zone.evaluate(view(20.0), step(-2.0), T0 + 5 * MIN).write == 18.0
+
+
+def test_user_half_degree_change_is_not_rounding() -> None:
+    """Review finding: a +0.5 by the user was taken for device rounding."""
+    zone = ZoneController()
+    zone.evaluate(view(20.0), step(-2.0), T0)
+    zone.record_write(18.0, T0, previous=20.0)
+    d = zone.evaluate(view(18.5), step(-2.0), T0 + 5 * MIN)
+    assert d.status is ZoneStatus.OVERRIDE
+    assert zone.memory.device_step is None
+
+
+def test_rounding_onto_coarser_grid_is_learned() -> None:
+    zone = ZoneController()
+    zone.evaluate(view(21.0), step(-1.5), T0)
+    zone.record_write(19.5, T0, previous=21.0)
+    d = zone.evaluate(view(20.0), step(-1.5), T0 + 5 * MIN)
+    assert d.status is ZoneStatus.SETBACK and zone.memory.device_step == 1.0
+
+
+def test_forced_restore_with_pending_write_sends_baseline() -> None:
+    """Review finding: disabling while a write was pending left the queued setback."""
+    zone = ZoneController()
+    zone.evaluate(view(20.0), step(-2.0), T0)
+    zone.record_write(18.0, T0, previous=20.0)
+    d = zone.evaluate(view(20.0), step(-2.0), T0 + MIN, enabled=False)
+    assert d.write == 20.0
+    assert zone.restore_value(view(20.0, window_open=True)) == 20.0
+
+
+def test_never_applied_write_expires() -> None:
+    """Review finding: an ignored write kept the zone 'modifying' forever."""
+    zone = ZoneController()
+    zone.evaluate(view(20.0), step(-2.0), T0)
+    zone.record_write(18.0, T0, previous=20.0)
+    zone.evaluate(view(20.0), step(0), T0 + 30 * MIN)  # still pending: a late echo may come
+    assert zone.modifying
+    zone.evaluate(view(20.0), step(0), T0 + 61 * MIN)
+    assert not zone.modifying
+    # A later schedule change is just a new baseline, not an override.
+    d = zone.evaluate(view(21.0), step(-2.0), T0 + 90 * MIN)
+    assert d.status is ZoneStatus.SETBACK and zone.memory.baseline == 21.0
+
+
 def test_rate_limit_tolerates_timer_jitter() -> None:
     """Review finding: a tick a few ms early slipped a whole 15-minute block."""
     t = Thermostat(21.0)
@@ -296,7 +361,7 @@ def test_restore_value_for_inactive_zone() -> None:
     t.tick(step(-2.0), T0)
     zone = t.zone
     assert zone.restore_value(view(19.0, window_open=True)) == 21.0
-    assert zone.restore_value(view(19.0, preset_mode="away")) == 21.0
+    assert zone.restore_value(view(19.0, preset_mode="away")) is None  # may cancel the preset
     assert zone.restore_value(view(19.0, hvac_mode="off")) is None  # never switch it on
     assert zone.restore_value(view(19.0, available=False)) is None
     assert zone.restore_value(view(20.0, window_open=True)) is None  # not our value any more
@@ -326,7 +391,7 @@ def test_back_from_off_with_changed_setpoint_adopts_it() -> None:
 
 def test_memory_round_trip() -> None:
     mem = ZoneMemory(baseline=21.0, last_written=19.0, last_write_at=T0, override=True,
-                     inactive=False, write_from=21.0, device_step=1.0)
+                     inactive=False, write_from=21.0, device_step=1.0, pending_since=T0)
     assert ZoneMemory.from_dict(mem.to_dict()) == mem
     assert ZoneMemory.from_dict(None) == ZoneMemory()
 
@@ -350,6 +415,7 @@ def test_random_sequences_respect_bounds_and_rate_limit(seed: int) -> None:
     t = Thermostat(
         initial, ZoneController(settings),
         delay=rng.choice([0, 0, 1, 2]), device_step=rng.choice([None, None, 1.0]),
+        failures=random.Random(seed + 1) if rng.random() < 0.3 else None,
     )
     offset, now = 0.0, T0
     meddled = False

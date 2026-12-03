@@ -161,21 +161,29 @@ class ThermoshiftRuntime:
             raise
 
     async def async_stop(self, *, restore: bool) -> None:
-        """Stop listening. With ``restore``, put every zone back on its baseline."""
+        """Stop listening. With ``restore``, put every zone back on its baseline.
+
+        Waits for a running cycle (bounded by the service timeouts), so the
+        saved state includes its writes before a reload or removal reads it.
+        """
         self._unsubscribe()
-        if restore:
-            await self.async_update(restore=True)
-        self._stopped = True
-        ir.async_delete_issue(self.hass, DOMAIN, self.issue_id)
-        await self._store.async_save(self._data_to_save())
+        async with self._lock:
+            if restore and not self._stopped:
+                await self._async_cycle(restore=True)
+            self._stopped = True
+            ir.async_delete_issue(self.hass, DOMAIN, self.issue_id)
+            await self._store.async_save(self._data_to_save())
 
     async def async_restore_and_remove(self) -> None:
         """For a removed entry: restore zones from the stored memory, delete the store."""
-        await self._async_load()
-        await self.async_update(restore=True)
-        self._stopped = True
-        ir.async_delete_issue(self.hass, DOMAIN, self.issue_id)
-        await self._store.async_remove()
+        try:
+            async with self._lock:
+                await self._async_load()
+                await self._async_cycle(restore=True)
+                self._stopped = True
+        finally:
+            ir.async_delete_issue(self.hass, DOMAIN, self.issue_id)
+            await self._store.async_remove()
 
     async def async_set_enabled(self, enabled: bool) -> None:
         self.enabled = enabled
@@ -207,28 +215,30 @@ class ThermoshiftRuntime:
 
     # --- the cycle ------------------------------------------------------------------------
 
-    async def async_update(self, *, restore: bool = False) -> None:
-        """One control cycle. ``restore`` puts zones back on their baseline
-        (disable / removal) without changing the persisted enabled switch."""
+    async def async_update(self) -> None:
         async with self._lock:
             if self._stopped:
                 return  # queued before the stop
-            now = dt_util.utcnow()
-            enabled = self.enabled and not restore
-            if enabled:
-                await self._async_replan(now)
-            step = self.plan.step_at(now) if self.plan else None
-            self._update_issue(now, enabled)
-
-            for zone in self.config.zones:
-                try:
-                    await self._async_update_zone(zone, step, now, enabled=enabled, restore=restore)
-                except Exception:  # one broken zone must not stop the others
-                    _LOGGER.exception("Updating %s failed", zone.climate_entity)
-
-            if not restore:
-                self._store.async_delay_save(self._data_to_save, SAVE_DELAY)
+            await self._async_cycle(restore=False)
+            self._store.async_delay_save(self._data_to_save, SAVE_DELAY)
         async_dispatcher_send(self.hass, signal_update(self.entry.entry_id))
+
+    async def _async_cycle(self, *, restore: bool) -> None:
+        """One control cycle (caller holds the lock). ``restore`` puts zones
+        back on their baseline (disable / removal) without changing the
+        persisted enabled switch."""
+        now = dt_util.utcnow()
+        enabled = self.enabled and not restore
+        if enabled:
+            await self._async_replan(now)
+        step = self.plan.step_at(now) if self.plan else None
+        self._update_issue(now, enabled)
+
+        for zone in self.config.zones:
+            try:
+                await self._async_update_zone(zone, step, now, enabled=enabled, restore=restore)
+            except Exception:  # one broken zone must not stop the others
+                _LOGGER.exception("Updating %s failed", zone.climate_entity)
 
     async def _async_replan(self, now: datetime) -> None:
         prices = self._read_prices(now)
@@ -265,6 +275,8 @@ class ThermoshiftRuntime:
             self._retry_at.pop(entity_id, None)
             controller.record_write(decision.write, now, previous=view.target)
         else:
+            # The device may still apply it (slow cloud calls): keep it pending.
+            controller.record_failed_write(decision.write, now, previous=view.target)
             self._retry_at[entity_id] = now + RETRY_DELAY
 
     def _read_prices(self, now: datetime) -> list[PriceSlot] | None:

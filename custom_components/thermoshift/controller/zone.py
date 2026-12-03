@@ -16,14 +16,19 @@ Rules (all tested):
 * **Write confirmation.** Devices report a write late (cloud polling, sleepy
   TRVs) and may round or clamp it. A write stays *pending* while the device
   still shows the value it had before (however long that takes; it is retried
-  after the rate limit). The first different value, if within
-  ``MAX_DEVICE_ROUNDING`` of what we wrote or clamped to the device's
-  min/max, is the device's version of our write; rounding teaches us the
-  device's real step. Anything else is someone else's change. So a late or rounded
+  after the rate limit). A failed or timed-out write is pending too (cloud
+  devices often apply it anyway). The first different value is the device's
+  version of our write only if it is our value rounded onto a coarser grid
+  (0.5 or 1 °C, which teaches us the device's step) or clamped to the
+  device's min/max; anything else is someone else's change. A pending write
+  the plan no longer wants is dropped after ``PENDING_EXPIRY`` (not sooner: a
+  late echo after the plan returned to normal must still count as ours). (A user who sets the old value back
+  before a late echo arrives is indistinguishable from "not applied yet".) So a late or rounded
   echo is never mistaken for an override, and a setback can never become the
   baseline.
 * **Rate limit.** At most one write per ``min_change_interval`` (default 30
-  min, compressor protection; ``RATE_TOLERANCE`` absorbs timer jitter) —
+  min minus ``RATE_TOLERANCE`` = 28 min, which absorbs timer jitter around
+  block boundaries; compressor protection) —
   except when Thermoshift is disabled, which restores the baseline
   immediately.
 * **Gradual restore.** While below the baseline, the setpoint rises by at most
@@ -33,7 +38,8 @@ Rules (all tested):
 * **Hands off** when the zone is unavailable, not in ``heat`` mode (``off``,
   ``auto`` follows the device's own schedule, ``heat_cool`` may be cooling),
   in an away preset, or its window is open. ``restore_value`` still puts our
-  setpoint back when the integration is removed, unless the zone is ``off``.
+  setpoint back on a heating zone with an open window when the integration is
+  removed (not on presets: writing may cancel them).
 * **Bounds** from ``compute_target`` (``min_temp`` floor, max pre-heat) and
   the thermostat's own min/max and step.
 """
@@ -50,7 +56,8 @@ from ..planner import PlanStep, StepReason, compute_target, round_to_step
 ACTIVE_HVAC_MODES = frozenset({"heat"})
 INACTIVE_PRESETS = frozenset({"away", "vacation", "holiday", "frost_protection"})
 _TOL = 0.01
-MAX_DEVICE_ROUNDING = 0.5  # half of a 1 °C step: the most a device rounds by
+PENDING_EXPIRY = timedelta(hours=1)
+DEVICE_GRIDS = (0.5, 1.0)  # setpoint steps a device may round our writes onto
 RATE_TOLERANCE = timedelta(minutes=2)  # timer jitter around block boundaries
 
 
@@ -118,6 +125,7 @@ class ZoneMemory:
     inactive: bool = False
     # What the device showed when we wrote; None once the write is confirmed.
     write_from: float | None = None
+    pending_since: datetime | None = None
     # Step learned from a device rounding our writes (when it doesn't report one).
     device_step: float | None = None
 
@@ -130,6 +138,7 @@ class ZoneMemory:
             "inactive": self.inactive,
             "write_from": self.write_from,
             "device_step": self.device_step,
+            "pending_since": self.pending_since.isoformat() if self.pending_since else None,
         }
 
     @classmethod
@@ -137,6 +146,7 @@ class ZoneMemory:
         if not data:
             return cls()
         at = data.get("last_write_at")
+        since = data.get("pending_since")
         return cls(
             baseline=data.get("baseline"),
             last_written=data.get("last_written"),
@@ -145,6 +155,7 @@ class ZoneMemory:
             inactive=bool(data.get("inactive", False)),
             write_from=data.get("write_from"),
             device_step=data.get("device_step"),
+            pending_since=datetime.fromisoformat(since) if since else None,
         )
 
 
@@ -160,6 +171,10 @@ class ZoneDecision:
 
 def _same(a: float | None, b: float | None) -> bool:
     return a is not None and b is not None and abs(a - b) < _TOL
+
+
+def _on_grid(value: float, grid: float) -> bool:
+    return abs(value / grid - round(value / grid)) * grid < _TOL
 
 
 @dataclass
@@ -178,6 +193,16 @@ class ZoneController:
         self.memory.last_written = value
         self.memory.last_write_at = now
         self.memory.write_from = previous
+        self.memory.pending_since = now
+
+    def record_failed_write(self, value: float, now: datetime, previous: float | None) -> None:
+        """Call after a failed/timed-out write: the device may still apply it.
+
+        The write is pending like a successful one, but doesn't start the rate
+        limit (the caller gates retries)."""
+        self.memory.last_written = value
+        self.memory.write_from = previous
+        self.memory.pending_since = now
 
     def restore_value(self, view: ThermostatView) -> float | None:
         """Baseline to write when Thermoshift is removed or disabled.
@@ -188,9 +213,10 @@ class ZoneController:
         mem = self.memory
         if (
             view.available
-            and view.hvac_mode not in (None, "off")
+            and view.hvac_mode in ACTIVE_HVAC_MODES
+            and (view.preset_mode or "").lower() not in INACTIVE_PRESETS
             and self.modifying
-            and _same(view.target, mem.last_written)
+            and (_same(view.target, mem.last_written) or _same(view.target, mem.write_from))
         ):
             return mem.baseline
         return None
@@ -210,12 +236,18 @@ class ZoneController:
         if _same(target, mem.write_from):
             return True  # not reported yet (or not applied: retried after the rate limit)
         mem.write_from = None
-        diff = abs(target - mem.last_written)
-        if diff <= MAX_DEVICE_ROUNDING + _TOL:
-            # The device rounded our write: that is our value now.
-            mem.last_written = target
-            mem.device_step = max(mem.device_step or 0.0, 2 * diff)
-        elif _same(target, view.min_temp) or _same(target, view.max_temp):
+        written = mem.last_written
+        for grid in DEVICE_GRIDS:
+            if (
+                not _on_grid(written, grid)
+                and _on_grid(target, grid)
+                and abs(target - written) <= grid / 2 + _TOL
+            ):
+                # The device rounded our write onto its coarser grid.
+                mem.last_written = target
+                mem.device_step = max(mem.device_step or 0.0, grid)
+                return False
+        if _same(target, view.min_temp) or _same(target, view.max_temp):
             mem.last_written = target  # clamped to the device's range
         return False
 
@@ -294,10 +326,19 @@ class ZoneController:
             desired = min(desired, round_to_step(target + ramp, device_step, toward=target))
 
         decision = ZoneDecision(status, desired=desired, baseline=baseline, offset=desired - baseline)
-        if _same(desired, target):
+        if _same(desired, target) and not (force and pending):
+            since = mem.pending_since
+            if pending and (since is None or now - since >= PENDING_EXPIRY):
+                # Never applied, and the old value is what we want again:
+                # drop the write we no longer want.
+                mem.write_from = None
+                mem.last_written = target
+                pending = False
             if _same(desired, baseline) and not pending:
                 mem.last_written = None  # back at the baseline: nothing of ours applied
             return decision
+        # (When forced with a write pending, send the baseline anyway: it
+        # replaces the value a sleepy device may still have queued.)
         if not force and self._rate_limited(now):
             return ZoneDecision(status, desired=desired, baseline=baseline,
                                 offset=desired - baseline, rate_limited=True)
