@@ -14,14 +14,36 @@ if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
     from homeassistant.core import HomeAssistant
 
+# Plain strings (not Platform.*): this module must not import HA at import time.
+PLATFORMS = ["binary_sensor", "sensor", "switch"]
+
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Thermoshift from a config entry."""
     from .runtime import ThermoshiftRuntime
 
+    from homeassistant.helpers import entity_registry as er
+
+    from .entity import expected_unique_ids
+    from .services import async_register_services
+
     runtime = ThermoshiftRuntime(hass, entry)
     await runtime.async_start()  # unsubscribes itself if it fails
     entry.runtime_data = runtime
+
+    # Drop entities of zones that were removed in the options.
+    registry = er.async_get(hass)
+    expected = expected_unique_ids(entry.entry_id, list(runtime.zones))
+    for registered in er.async_entries_for_config_entry(registry, entry.entry_id):
+        if registered.unique_id not in expected:
+            registry.async_remove(registered.entity_id)
+
+    try:
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    except BaseException:
+        await runtime.async_stop(restore=False)
+        raise
+    async_register_services(hass)
     entry.async_on_unload(entry.add_update_listener(_async_reload))
     return True
 
@@ -33,6 +55,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     disabled; a reload (options change, restart) continues from the stored
     state, and removal restores in ``async_remove_entry``.
     """
+    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        return False
     await entry.runtime_data.async_stop(restore=entry.disabled_by is not None)
     return True
 

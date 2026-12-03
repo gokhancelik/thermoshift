@@ -1,0 +1,23 @@
+replan:
+pause_zone:
+  fields:
+    entity_id:
+      required: true
+      selector:
+        entity:
+          domain: climate
+          multiple: true
+    duration:
+      required: true
+      default:
+        hours: 2
+      selector:
+        duration:
+resume_zone:
+  fields:
+    entity_id:
+      required: true
+      selector:
+        entity:
+          domain: climate
+          multiple: true

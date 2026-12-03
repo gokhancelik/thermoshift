@@ -42,13 +42,15 @@ Rules (all tested):
   in an away preset, or its window is open. ``restore_value`` still puts our
   setpoint back on a heating zone with an open window when the integration is
   removed (not on presets: writing may cancel them).
+* **Pause.** ``memory.paused_until`` (service ``pause_zone``) treats the zone
+  as disabled until then: back to its baseline at once, no setbacks.
 * **Bounds** from ``compute_target`` (``min_temp`` floor, max pre-heat) and
   the thermostat's own min/max and step.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Any
@@ -72,6 +74,7 @@ class ZoneStatus(StrEnum):
     INACTIVE = "inactive"  # off / unavailable / away / window open
     FALLBACK = "fallback"  # no valid plan (prices missing or stale)
     DISABLED = "disabled"  # master switch off
+    PAUSED = "paused"  # paused by the pause_zone service
     EXCLUDED = "excluded"  # zone opted out of setbacks
 
 
@@ -129,6 +132,7 @@ class ZoneMemory:
     # What the device showed when we wrote; None once the write is confirmed.
     write_from: float | None = None
     pending_since: datetime | None = None
+    paused_until: datetime | None = None
     # Step learned from a device rounding our writes (when it doesn't report one).
     device_step: float | None = None
 
@@ -142,6 +146,7 @@ class ZoneMemory:
             "write_from": self.write_from,
             "device_step": self.device_step,
             "pending_since": self.pending_since.isoformat() if self.pending_since else None,
+            "paused_until": self.paused_until.isoformat() if self.paused_until else None,
         }
 
     @classmethod
@@ -150,6 +155,7 @@ class ZoneMemory:
             return cls()
         at = data.get("last_write_at")
         since = data.get("pending_since")
+        paused = data.get("paused_until")
         return cls(
             baseline=data.get("baseline"),
             last_written=data.get("last_written"),
@@ -159,6 +165,7 @@ class ZoneMemory:
             write_from=data.get("write_from"),
             device_step=data.get("device_step"),
             pending_since=datetime.fromisoformat(since) if since else None,
+            paused_until=datetime.fromisoformat(paused) if paused else None,
         )
 
 
@@ -268,6 +275,10 @@ class ZoneController:
     def _step(self, view: ThermostatView) -> float:
         return max(view.step, self.memory.device_step or 0.0)
 
+    def paused(self, now: datetime) -> bool:
+        until = self.memory.paused_until
+        return until is not None and now < until
+
     def evaluate(
         self,
         view: ThermostatView,
@@ -275,6 +286,23 @@ class ZoneController:
         now: datetime,
         *,
         enabled: bool = True,
+    ) -> ZoneDecision:
+        if self.memory.paused_until is not None and not self.paused(now):
+            self.memory.paused_until = None  # pause is over
+        if not self.paused(now):
+            return self._evaluate(view, step, now, enabled=enabled)
+        decision = self._evaluate(view, step, now, enabled=False)
+        if decision.status is ZoneStatus.DISABLED:
+            decision = replace(decision, status=ZoneStatus.PAUSED)
+        return decision
+
+    def _evaluate(
+        self,
+        view: ThermostatView,
+        step: PlanStep | None,
+        now: datetime,
+        *,
+        enabled: bool,
     ) -> ZoneDecision:
         mem = self.memory
         if not view.active:

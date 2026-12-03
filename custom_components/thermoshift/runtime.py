@@ -190,6 +190,12 @@ class ThermoshiftRuntime:
             ir.async_delete_issue(self.hass, DOMAIN, self.issue_id)
             await self._store.async_remove()
 
+    async def async_pause_zone(self, entity_id: str, until: datetime | None) -> None:
+        """Pause a zone until ``until`` (back to its own setpoint), or resume it (None)."""
+        async with self._lock:
+            self.zones[entity_id].memory.paused_until = until
+        await self.async_update()
+
     async def async_set_enabled(self, enabled: bool) -> None:
         self.enabled = enabled
         await self.async_update()
