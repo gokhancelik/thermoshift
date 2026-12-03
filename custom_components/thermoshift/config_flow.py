@@ -84,12 +84,10 @@ def _number(minimum: float, maximum: float, step: float, unit: str | None = None
 
 
 def _select(options: list[str], translation_key: str | None = None) -> selector.SelectSelector:
-    return selector.SelectSelector(
-        selector.SelectSelectorConfig(
-            options=options, translation_key=translation_key,
-            mode=selector.SelectSelectorMode.DROPDOWN,
-        )
-    )
+    config = selector.SelectSelectorConfig(options=options, mode=selector.SelectSelectorMode.DROPDOWN)
+    if translation_key:
+        config["translation_key"] = translation_key
+    return selector.SelectSelector(config)
 
 
 PRICE_SCHEMA = vol.Schema({vol.Required(CONF_PRICE_ENTITY): _entity("sensor")})
