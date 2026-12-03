@@ -1,9 +1,18 @@
-"""Thermoshift: shift heating to the cheapest hours of a dynamic tariff."""
+"""Thermoshift: shift heating to the cheapest hours of a dynamic tariff.
+
+This module must not import ``homeassistant`` at import time: Python runs it
+whenever any submodule (``price_source``, ``planner`` …) is imported, and those
+pure-logic modules are tested without Home Assistant installed. Import HA
+inside functions or under ``TYPE_CHECKING`` only.
+"""
 
 from __future__ import annotations
 
-from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from homeassistant.config_entries import ConfigEntry
+    from homeassistant.core import HomeAssistant
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

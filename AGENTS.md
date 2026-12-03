@@ -1,8 +1,7 @@
 # AGENTS.md — Thermoshift
 
-The design and phase plan live in
-`C:/Projects/future-plans/smart-heating-balance/PLAN.md`. Work phase by phase;
-each phase ends with green tests and is shippable on its own.
+Notes for contributors and coding agents. Work in small phases; each phase
+ends with green tests and is shippable on its own.
 
 ## Architecture
 
@@ -13,9 +12,39 @@ each phase ends with green tests and is shippable on its own.
   including on Windows without the HA test harness. Only the thin HA glue
   (`__init__.py`, `config_flow.py`, `controller.py`, entity platforms) imports
   HA.
+- `custom_components/thermoshift/__init__.py` imports HA only under
+  `TYPE_CHECKING` or inside functions: Python runs it on every submodule
+  import, so a top-level HA import would break the pure-logic tests.
 - The planner sees only `list[PriceSlot]`, never the source entity.
+- `PriceSlot` times are aware **UTC**; convert to local only for calendar-day
+  logic. (Aware datetimes sharing one `ZoneInfo` subtract as wall-clock time,
+  which is wrong across DST.)
+- `price_source/`: the config flow calls `detect(state)`, which tries adapters
+  in priority order (`dynamic_energy_prices`, then `generic_list`), shows the
+  preview and stores `detection.config` (auto-detected settings resolved, so
+  runtime reads exactly what the user approved). Runtime does
+  `build_adapter(config, hass_tz)` once and `read_slots(adapter, state)` on
+  each state change. Error `code`s are the config-flow error keys;
+  `sensor_unavailable` is transient (keep the last plan until it is stale).
+- Items with a `None` price or start become gaps; only malformed values raise.
+
+## Design rules
+
+- **Sensor- and device-agnostic.** Every input is chosen by the user in the
+  config flow: any price sensor with a list of future prices, any `weather`
+  entity, any `climate` entity as a zone, and optional sensors (indoor
+  temperature, heating power or energy, backup heater). Never hard-code an
+  entity, brand or integration; a new price format is a new adapter.
+- **Only room setpoints are written.** Thermoshift never writes to a heat
+  pump's own controls (heating-curve shift, flow temperature, quiet mode, DHW).
+  Those are often managed by the manufacturer or a third-party optimiser, and
+  two controllers on the same knob fight each other.
+- **Emitter type is per zone** (`underfloor` / `radiators`): many homes mix
+  underfloor heating downstairs with radiators upstairs.
+- **Quiet / low-noise modes are the user's policy.** A later planner may read
+  "reduced capacity hours" as a constraint; Thermoshift never switches them.
 - Heat source is stored in the entry (`heat_source: heat_pump`) even though
-  the MVP supports nothing else, so Phase 6 needs no migration.
+  only heat pumps are supported, so hybrid / gas boiler need no migration.
 
 ## Tests
 

@@ -17,6 +17,9 @@ price sensor that exposes future prices.
 The first releases target a **full-electric heat pump** only. Hybrid heat
 pumps and gas boilers are planned for later.
 
+Prices must be in euro (`EUR/kWh`, `EUR/MWh` or `ct/kWh`) and the sensor must
+expose a list of upcoming prices, not only the current one.
+
 ## Installation (HACS)
 
 1. HACS → Integrations → ⋮ → Custom repositories → add this repository as

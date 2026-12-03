@@ -1,0 +1,11 @@
+{
+  "entity_id": "sensor.essent_average_electricity_price",
+  "state": "0.78009875",
+  "attributes": {
+    "state_class": "measurement",
+    "provider": "essent",
+    "unit_of_measurement": "EUR/kWh",
+    "friendly_name": "Essent Average electricity price"
+  },
+  "last_changed": "2026-12-02T23:51:33.896398+00:00"
+}
