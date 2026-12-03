@@ -88,7 +88,8 @@ ends with green tests and is shippable on its own.
 - `settings.py` parses entry data + options (options win); `comfort.py`
   turns a `schedule.get_schedule` response into comfort windows for whole
   local days.
-- CI runs the tests on every branch push; HA-harness tests only run there.
+- CI runs the tests and hassfest/HACS validation on every branch push;
+  HA-harness tests only run there.
 
 ## Design rules
 
