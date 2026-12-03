@@ -155,6 +155,14 @@ def test_ramp_with_coarse_thermostat_step_still_progresses() -> None:
     assert d.write == 20.0
 
 
+def test_recovery_never_starts_a_setback() -> None:
+    """A fresh start in the middle of a recovery leaves the zone alone."""
+    t = Thermostat(21.0)
+    d = t.tick(step(-0.5, StepReason.RECOVERY), T0)
+    assert d.status is ZoneStatus.RECOVERY and d.write is None and t.writes == []
+    assert t.tick(step(0), T0 + 30 * MIN).write is None
+
+
 def test_disable_restores_immediately() -> None:
     t = Thermostat(21.0)
     t.tick(step(-2.0), T0)

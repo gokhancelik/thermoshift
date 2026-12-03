@@ -27,7 +27,9 @@ Rules (all tested):
   except when Thermoshift is disabled, which restores the baseline
   immediately.
 * **Gradual restore.** While below the baseline, the setpoint rises by at most
-  ``ramp_step`` per write, also in fallback (stale prices).
+  ``ramp_step`` per write, also in fallback (stale prices). Recovery only ever
+  raises: a recovery step never starts a setback (e.g. after a restart or
+  install in the middle of a recovery whose setback we never applied).
 * **Hands off** when the zone is unavailable, not in ``heat`` mode (``off``,
   ``auto`` follows the device's own schedule, ``heat_cool`` may be cooling),
   in an away preset, or its window is open. ``restore_value`` still puts our
@@ -283,6 +285,8 @@ class ZoneController:
             status = _STATUS_FOR_REASON[step.reason]
 
         desired = self._clamp(desired, view, baseline)
+        if status is ZoneStatus.RECOVERY and desired < target:
+            desired = min(target, baseline)
         if not force and desired > target + _TOL and target < baseline - _TOL:
             # Restoring: never jump back up (backup heater / compressor boost).
             device_step = self._step(view)
