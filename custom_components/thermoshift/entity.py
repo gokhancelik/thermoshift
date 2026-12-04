@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from homeassistant.core import callback
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
@@ -56,9 +56,10 @@ class ThermoshiftEntity(Entity):
             self._attr_translation_placeholders = {"zone": self._zone_name()}
 
     def _zone_name(self) -> str:
-        """The thermostat's name: from its state, else the registry, else its id.
+        """The thermostat's name, also before its integration has loaded.
 
-        At startup the thermostat's integration may not be loaded yet.
+        At startup the state may not exist yet, but the entity and device
+        registries are already loaded: use them, then a readable entity id.
         """
         assert self.zone is not None
         hass = self.runtime.hass
@@ -66,21 +67,17 @@ class ThermoshiftEntity(Entity):
         if state is not None and state.attributes.get("friendly_name"):
             return str(state.attributes["friendly_name"])
         registered = er.async_get(hass).async_get(self.zone)
-        if registered is not None and (registered.name or registered.original_name):
-            return str(registered.name or registered.original_name)
+        if registered is not None:
+            if registered.name or registered.original_name:
+                return str(registered.name or registered.original_name)
+            device = dr.async_get(hass).async_get(registered.device_id) if registered.device_id else None
+            if device is not None and (device.name_by_user or device.name):
+                return str(device.name_by_user or device.name)  # entity named after its device
         return self.zone.split(".", 1)[-1].replace("_", " ").capitalize()
 
     async def async_added_to_hass(self) -> None:
         self.async_on_remove(
             async_dispatcher_connect(
-                self.hass, signal_update(self.runtime.entry.entry_id), self._handle_update
+                self.hass, signal_update(self.runtime.entry.entry_id), self.async_write_ha_state
             )
         )
-
-    @callback
-    def _handle_update(self) -> None:
-        if self.zone is not None:
-            name = self._zone_name()
-            if name != (self._attr_translation_placeholders or {}).get("zone"):
-                self._attr_translation_placeholders = {"zone": name}
-        self.async_write_ha_state()

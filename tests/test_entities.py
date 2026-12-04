@@ -14,6 +14,7 @@ if HAS_HA_FIXTURES:
     import voluptuous as vol
     from homeassistant.core import HomeAssistant
     from homeassistant.exceptions import ServiceValidationError
+    from homeassistant.helpers import device_registry as dr
     from homeassistant.helpers import entity_registry as er
     from pytest_homeassistant_custom_component.common import (
         MockConfigEntry,
@@ -226,20 +227,31 @@ if HAS_HA_FIXTURES:
         await hass.async_block_till_done()
         assert not hass.services.has_service(DOMAIN, "replan")
 
-    async def test_zone_names_when_thermostat_loads_later(hass: HomeAssistant, freezer) -> None:
-        """Review finding: names fell back to the raw entity id after a restart."""
+    async def test_zone_names_before_the_thermostat_has_loaded(hass: HomeAssistant, freezer) -> None:
+        """Review finding: names fell back to the raw entity id after a restart.
+
+        At startup the thermostat's state may not exist yet; the registries do.
+        """
+        from pytest_homeassistant_custom_component.common import MockConfigEntry as Mock
+
         await hass.config.async_set_time_zone("Europe/Amsterdam")
         freezer.move_to(local(3, 17, 10))
         async_mock_service(hass, "climate", "set_temperature")
-        entry = MockConfigEntry(
-            domain=DOMAIN, title="Thermoshift", data={**ENTRY, "zones": [{"climate_entity": "climate.guest_room"}]}
+        other = Mock(domain="other")
+        other.add_to_hass(hass)
+        device = dr.async_get(hass).async_get_or_create(
+            config_entry_id=other.entry_id, identifiers={("other", "trv1")}, name="Logeerkamer"
         )
+        er.async_get(hass).async_get_or_create(
+            "climate", "other", "trv1", suggested_object_id="guest_room", device_id=device.id,
+            has_entity_name=True, original_name=None,
+        )
+        zones = [{"climate_entity": "climate.guest_room"}, {"climate_entity": "climate.attic_trv"}]
+        entry = MockConfigEntry(domain=DOMAIN, title="Thermoshift", data={**ENTRY, "zones": zones})
         entry.add_to_hass(hass)
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
-        offset = eid(hass, entry, "sensor", "climate.guest_room_offset")
-        assert offset == "sensor.thermoshift_guest_room_offset"
-        assert hass.states.get(offset).attributes["friendly_name"] == "Thermoshift Guest room offset"
-        hass.states.async_set("climate.guest_room", "heat", {"temperature": 20, "friendly_name": "Logeerkamer"})
-        await hass.async_block_till_done()
-        assert hass.states.get(offset).attributes["friendly_name"] == "Thermoshift Logeerkamer offset"
+        guest = hass.states.get(eid(hass, entry, "sensor", "climate.guest_room_offset"))
+        assert guest.attributes["friendly_name"] == "Thermoshift Logeerkamer offset"
+        attic = eid(hass, entry, "sensor", "climate.attic_trv_offset")
+        assert attic == "sensor.thermoshift_attic_trv_offset"  # never the raw "climate_..." id
