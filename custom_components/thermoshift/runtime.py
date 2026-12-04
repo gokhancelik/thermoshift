@@ -190,10 +190,11 @@ class ThermoshiftRuntime:
             ir.async_delete_issue(self.hass, DOMAIN, self.issue_id)
             await self._store.async_remove()
 
-    async def async_pause_zone(self, entity_id: str, until: datetime | None) -> None:
-        """Pause a zone until ``until`` (back to its own setpoint), or resume it (None)."""
+    async def async_pause_zones(self, entity_ids: list[str], until: datetime | None) -> None:
+        """Pause zones until ``until`` (back to their own setpoint), or resume them (None)."""
         async with self._lock:
-            self.zones[entity_id].memory.paused_until = until
+            for entity_id in entity_ids:
+                self.zones[entity_id].memory.paused_until = until
         await self.async_update()
 
     async def async_set_enabled(self, enabled: bool) -> None:
@@ -242,7 +243,9 @@ class ThermoshiftRuntime:
         enabled = self.enabled and not restore
         if self._removed:
             await self._async_release_removed_zones(now)
-        if enabled:
+        if not restore:
+            # Also while disabled: peak_active / plan stay usable for other
+            # automations; ``enabled`` only gates what zones do.
             await self._async_replan(now)
         step = self.plan.step_at(now) if self.plan else None
         self._update_issue(now, enabled)

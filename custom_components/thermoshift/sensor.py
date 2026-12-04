@@ -33,7 +33,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
 
 class StrategySensor(ThermoshiftEntity, SensorEntity):
     _attr_device_class = SensorDeviceClass.ENUM
-    _attr_options = STRATEGIES
+    _attr_options = list(STRATEGIES)
     _unrecorded_attributes = frozenset({"plan"})
 
     @property
@@ -68,4 +68,4 @@ class ZoneOffsetSensor(ThermoshiftEntity, SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         memory = self.runtime.zones[self.zone].memory
-        return zone_attributes(self.runtime.decisions.get(self.zone), memory.paused_until)
+        return zone_attributes(self.runtime.decisions.get(self.zone), memory.paused_until, dt_util.utcnow())

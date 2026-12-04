@@ -289,7 +289,7 @@ class ZoneController:
     ) -> ZoneDecision:
         if self.memory.paused_until is not None and not self.paused(now):
             self.memory.paused_until = None  # pause is over
-        if not self.paused(now):
+        if not enabled or not self.paused(now):
             return self._evaluate(view, step, now, enabled=enabled)
         decision = self._evaluate(view, step, now, enabled=False)
         if decision.status is ZoneStatus.DISABLED:

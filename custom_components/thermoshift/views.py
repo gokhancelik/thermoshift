@@ -24,9 +24,7 @@ _FOR_REASON = {
     StepReason.RECOVERY: STRATEGY_RECOVERY,
     StepReason.PREHEAT: STRATEGY_PREHEAT,
 }
-PLAN_HORIZON = timedelta(hours=48)  # keeps the attribute small
-
-ZONE_STATUSES = [status.value for status in ZoneStatus]
+PLAN_HORIZON = timedelta(hours=24)  # keeps the attribute small (sent to every frontend)
 
 
 def strategy(step: PlanStep | None, enabled: bool) -> str:
@@ -86,9 +84,13 @@ def zone_offset(decision: ZoneDecision | None) -> float | None:
     return round(decision.offset, 2)
 
 
-def zone_attributes(decision: ZoneDecision | None, paused_until: datetime | None) -> dict[str, Any]:
+def zone_attributes(
+    decision: ZoneDecision | None, paused_until: datetime | None, now: datetime
+) -> dict[str, Any]:
     if decision is None:
         return {}
+    if paused_until is not None and paused_until <= now:
+        paused_until = None  # expired; cleared at the next cycle
     return {
         "status": decision.status.value,
         "desired": decision.desired,

@@ -38,11 +38,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if registered.unique_id not in expected:
             registry.async_remove(registered.entity_id)
 
-    try:
-        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    except BaseException:
-        await runtime.async_stop(restore=False)
-        raise
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     async_register_services(hass)
     entry.async_on_unload(entry.add_update_listener(_async_reload))
     return True
@@ -58,6 +54,17 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         return False
     await entry.runtime_data.async_stop(restore=entry.disabled_by is not None)
+
+    from homeassistant.config_entries import ConfigEntryState
+
+    from .services import async_unregister_services
+
+    # This entry still counts as loaded here; remove the services when no other is.
+    if not any(
+        other.state is ConfigEntryState.LOADED and other.entry_id != entry.entry_id
+        for other in hass.config_entries.async_entries(DOMAIN)
+    ):
+        async_unregister_services(hass, force=True)
     return True
 
 

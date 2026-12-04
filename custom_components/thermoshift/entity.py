@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from homeassistant.core import callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import Entity
@@ -51,13 +53,34 @@ class ThermoshiftEntity(Entity):
             entry_type=DeviceEntryType.SERVICE,
         )
         if zone is not None:
-            state = runtime.hass.states.get(zone)
-            name = state.attributes.get("friendly_name") if state is not None else None
-            self._attr_translation_placeholders = {"zone": name or zone}
+            self._attr_translation_placeholders = {"zone": self._zone_name()}
+
+    def _zone_name(self) -> str:
+        """The thermostat's name: from its state, else the registry, else its id.
+
+        At startup the thermostat's integration may not be loaded yet.
+        """
+        assert self.zone is not None
+        hass = self.runtime.hass
+        state = hass.states.get(self.zone)
+        if state is not None and state.attributes.get("friendly_name"):
+            return str(state.attributes["friendly_name"])
+        registered = er.async_get(hass).async_get(self.zone)
+        if registered is not None and (registered.name or registered.original_name):
+            return str(registered.name or registered.original_name)
+        return self.zone.split(".", 1)[-1].replace("_", " ").capitalize()
 
     async def async_added_to_hass(self) -> None:
         self.async_on_remove(
             async_dispatcher_connect(
-                self.hass, signal_update(self.runtime.entry.entry_id), self.async_write_ha_state
+                self.hass, signal_update(self.runtime.entry.entry_id), self._handle_update
             )
         )
+
+    @callback
+    def _handle_update(self) -> None:
+        if self.zone is not None:
+            name = self._zone_name()
+            if name != (self._attr_translation_placeholders or {}).get("zone"):
+                self._attr_translation_placeholders = {"zone": name}
+        self.async_write_ha_state()

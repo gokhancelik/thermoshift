@@ -47,7 +47,7 @@ class PeakActiveSensor(ThermoshiftEntity, BinarySensorEntity):
 
 
 class ZoneOverrideSensor(ThermoshiftEntity, BinarySensorEntity):
-    """On while the zone is paused because someone changed its setpoint."""
+    """On while the zone is overridden: someone changed its setpoint during a setback."""
 
     @property
     def is_on(self) -> bool:

@@ -330,7 +330,7 @@
     },
     "resume_zone": {
       "name": "Resume zone",
-      "description": "End a pause early.",
+      "description": "End a pause early. Setbacks resume at the next allowed setpoint change (at most one per 30 minutes by default).",
       "fields": {
         "entity_id": {
           "name": "Thermostats",
@@ -342,6 +342,9 @@
   "exceptions": {
     "not_a_zone": {
       "message": "{entity_id} is not a Thermoshift zone."
+    },
+    "zone_not_loaded": {
+      "message": "The Thermoshift entry of {entity_id} is not loaded (disabled or failed)."
     }
   }
 }

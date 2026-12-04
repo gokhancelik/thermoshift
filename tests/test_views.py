@@ -56,10 +56,10 @@ def test_plan_attribute_merges_equal_steps_and_skips_the_past() -> None:
     assert plan_attribute(None, T0) == []
 
 
-def test_plan_attribute_is_limited_to_48_hours() -> None:
+def test_plan_attribute_is_limited_to_24_hours() -> None:
     plan = Plan(tuple(step(i, price=0.1 * (i % 3)) for i in range(4 * 72)))
     items = plan_attribute(plan, T0)
-    assert datetime.fromisoformat(items[-1]["start"]) < T0 + timedelta(hours=48)
+    assert datetime.fromisoformat(items[-1]["start"]) < T0 + timedelta(hours=24)
 
 
 def test_windows() -> None:
@@ -76,7 +76,7 @@ def test_zone_values() -> None:
     assert zone_offset(d) == -2.0
     assert zone_offset(ZoneDecision(ZoneStatus.INACTIVE)) is None
     assert zone_offset(None) is None
-    attrs = zone_attributes(d, None)
+    attrs = zone_attributes(d, None, T0)
     assert attrs["status"] == "setback" and attrs["baseline"] == 21.0 and attrs["paused_until"] is None
 
 

@@ -137,6 +137,10 @@ if HAS_HA_FIXTURES:
         assert offset.attributes["status"] == "paused" and offset.attributes["paused_until"]
         set_thermostat(hass, STUDY, 21.0)
         await hass.services.async_call(DOMAIN, "resume_zone", {"entity_id": STUDY}, blocking=True)
+        await hass.async_block_till_done()
+        offset = hass.states.get(eid(hass, entry, "sensor", f"{STUDY}_offset"))
+        # Resumed, but the setback waits for the rate limit (compressor protection).
+        assert offset.attributes["status"] == "setback" and offset.attributes["waiting"] is True
         await tick(hass, freezer, local(3, 17, 45))
         assert (calls[-1].data["entity_id"], calls[-1].data["temperature"]) == (STUDY, 19.0)
 
@@ -145,7 +149,11 @@ if HAS_HA_FIXTURES:
         await hass.services.async_call(
             DOMAIN, "pause_zone", {"entity_id": [STUDY], "duration": {"minutes": 20}}, blocking=True
         )
+        assert (calls[-1].data["entity_id"], calls[-1].data["temperature"]) == (STUDY, 21.0)
         set_thermostat(hass, STUDY, 21.0)
+        await tick(hass, freezer, local(3, 17, 15))
+        offset = hass.states.get(eid(hass, entry, "sensor", f"{STUDY}_offset"))
+        assert offset.attributes["status"] == "paused"
         await tick(hass, freezer, local(3, 17, 45))
         offset = hass.states.get(eid(hass, entry, "sensor", f"{STUDY}_offset"))
         assert offset.attributes["status"] == "setback"
@@ -157,8 +165,9 @@ if HAS_HA_FIXTURES:
             await hass.services.async_call(
                 DOMAIN, "pause_zone", {"entity_id": "climate.other", "duration": {"hours": 1}}, blocking=True
             )
+        before = entry.runtime_data.plan
         await hass.services.async_call(DOMAIN, "replan", {}, blocking=True)
-        assert entry.runtime_data.plan is not None
+        assert entry.runtime_data.plan is not before  # a new cycle ran
 
     async def test_removed_zone_entities_are_removed(hass: HomeAssistant, env) -> None:
         entry, _ = env
@@ -168,3 +177,66 @@ if HAS_HA_FIXTURES:
         await hass.async_block_till_done()
         assert registry.async_get(study_offset) is None
         assert eid(hass, entry, "sensor", f"{LIVING}_offset")
+
+    async def test_pause_survives_reload(hass: HomeAssistant, env) -> None:
+        entry, calls = env
+        await hass.services.async_call(
+            DOMAIN, "pause_zone", {"entity_id": [STUDY], "duration": {"hours": 2}}, blocking=True
+        )
+        set_thermostat(hass, STUDY, 21.0)
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+        offset = hass.states.get(eid(hass, entry, "sensor", f"{STUDY}_offset"))
+        assert offset.attributes["status"] == "paused"
+
+    async def test_peak_entities_keep_updating_while_disabled(hass: HomeAssistant, env, freezer) -> None:
+        """Review finding: peak_active froze with the switch off."""
+        entry, _ = env
+        await entry.runtime_data.async_set_enabled(False)
+        await hass.async_block_till_done()
+        peak = eid(hass, entry, "binary_sensor", "peak_active")
+        assert hass.states.get(peak).state == "on"
+        await tick(hass, freezer, local(3, 19))
+        assert hass.states.get(peak).state == "off"
+        await tick(hass, freezer, local(4, 17, 15))  # tomorrow's peak was planned too
+        assert hass.states.get(peak).state == "on"
+        assert hass.states.get(eid(hass, entry, "sensor", "strategy")).state == "disabled"
+
+    async def test_strategy_fallback_without_prices(hass: HomeAssistant, env, freezer) -> None:
+        entry, _ = env
+        hass.states.async_set(PRICE, "unavailable", {})
+        await tick(hass, freezer, local(3, 23))  # past the decided window and its recovery
+        assert hass.states.get(eid(hass, entry, "sensor", "strategy")).state == "fallback"
+
+    async def test_services_follow_entries(hass: HomeAssistant, env) -> None:
+        entry, _ = env
+        other = MockConfigEntry(domain=DOMAIN, data={**ENTRY, "zones": [{"climate_entity": "climate.attic"}]})
+        other.add_to_hass(hass)  # configured, never loaded
+        with pytest.raises(ServiceValidationError) as err:
+            await hass.services.async_call(
+                DOMAIN, "pause_zone", {"entity_id": "climate.attic", "duration": {"hours": 1}}, blocking=True
+            )
+        assert err.value.translation_key == "zone_not_loaded"
+        with pytest.raises(ServiceValidationError):  # too long
+            await hass.services.async_call(
+                DOMAIN, "pause_zone", {"entity_id": STUDY, "duration": {"days": 3000}}, blocking=True
+            )
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+        assert not hass.services.has_service(DOMAIN, "replan")
+
+    async def test_zone_names_when_thermostat_loads_later(hass: HomeAssistant, freezer) -> None:
+        """Review finding: names fell back to the raw entity id after a restart."""
+        await hass.config.async_set_time_zone("Europe/Amsterdam")
+        freezer.move_to(local(3, 17, 10))
+        async_mock_service(hass, "climate", "set_temperature")
+        entry = MockConfigEntry(domain=DOMAIN, data={**ENTRY, "zones": [{"climate_entity": "climate.guest_room"}]})
+        entry.add_to_hass(hass)
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        offset = eid(hass, entry, "sensor", "climate.guest_room_offset")
+        assert offset == "sensor.thermoshift_guest_room_offset"
+        assert hass.states.get(offset).attributes["friendly_name"] == "Thermoshift Guest room offset"
+        hass.states.async_set("climate.guest_room", "heat", {"temperature": 20, "friendly_name": "Logeerkamer"})
+        await hass.async_block_till_done()
+        assert hass.states.get(offset).attributes["friendly_name"] == "Thermoshift Logeerkamer offset"
