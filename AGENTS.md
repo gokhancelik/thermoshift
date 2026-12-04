@@ -104,6 +104,18 @@ ends with green tests and is shippable on its own.
   retried every 5 min while offline/off or failing, dropped once restored,
   no longer ours, controlled by another entry, or after 24 h. Select option values must be
   translation-key safe (`[a-z0-9_-]`; hassfest checks).
+- Entities (HA glue in `switch.py`, `sensor.py`, `binary_sensor.py`; values
+  from the pure `views.py`), one service device per entry: `enabled` switch,
+  `strategy` enum sensor (attribute `plan`: merged steps for 48 h, not
+  recorded), `peak_active` binary sensor (reusable in other automations),
+  per zone an `offset` sensor (status/desired/baseline attributes) and an
+  `override` binary sensor. Unique ids `<entry_id>_<key>` /
+  `<entry_id>_<climate entity>_<key>`; setup removes entities of zones no
+  longer configured. Entities refresh on the runtime's dispatcher signal.
+- Services (`services.py`, registered once by the first entry): `replan`,
+  `pause_zone` (climate entities + duration: back to the zone's own setpoint,
+  `ZoneStatus.PAUSED`, persisted as `paused_until`), `resume_zone`. Unknown
+  zones raise `ServiceValidationError` (`not_a_zone`).
 - CI runs the tests and hassfest/HACS validation on every branch push;
   HA-harness tests only run there.
 
