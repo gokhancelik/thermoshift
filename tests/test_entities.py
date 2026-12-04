@@ -190,6 +190,7 @@ if HAS_HA_FIXTURES:
         await hass.async_block_till_done()
         offset = hass.states.get(eid(hass, entry, "sensor", f"{STUDY}_offset"))
         assert offset.attributes["status"] == "paused"
+        assert hass.services.has_service(DOMAIN, "resume_zone")  # registered again
 
     async def test_peak_entities_keep_updating_while_disabled(hass: HomeAssistant, env, freezer) -> None:
         """Review finding: peak_active froze with the switch off."""
@@ -246,7 +247,18 @@ if HAS_HA_FIXTURES:
             "climate", "other", "trv1", suggested_object_id="guest_room", device_id=device.id,
             has_entity_name=True, original_name=None,
         )
-        zones = [{"climate_entity": "climate.guest_room"}, {"climate_entity": "climate.attic_trv"}]
+        device2 = dr.async_get(hass).async_get_or_create(
+            config_entry_id=other.entry_id, identifiers={("other", "trv2")}, name="Living room"
+        )
+        er.async_get(hass).async_get_or_create(
+            "climate", "other", "trv2", suggested_object_id="living_room_thermostat", device_id=device2.id,
+            has_entity_name=True, original_name="Thermostat",
+        )
+        zones = [
+            {"climate_entity": "climate.guest_room"},
+            {"climate_entity": "climate.attic_trv"},
+            {"climate_entity": "climate.living_room_thermostat"},
+        ]
         entry = MockConfigEntry(domain=DOMAIN, title="Thermoshift", data={**ENTRY, "zones": zones})
         entry.add_to_hass(hass)
         assert await hass.config_entries.async_setup(entry.entry_id)
@@ -255,3 +267,5 @@ if HAS_HA_FIXTURES:
         assert guest.attributes["friendly_name"] == "Thermoshift Logeerkamer offset"
         attic = eid(hass, entry, "sensor", "climate.attic_trv_offset")
         assert attic == "sensor.thermoshift_attic_trv_offset"  # never the raw "climate_..." id
+        living = hass.states.get(eid(hass, entry, "sensor", "climate.living_room_thermostat_offset"))
+        assert living.attributes["friendly_name"] == "Thermoshift Living room Thermostat offset"

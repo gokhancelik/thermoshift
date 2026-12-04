@@ -68,11 +68,16 @@ class ThermoshiftEntity(Entity):
             return str(state.attributes["friendly_name"])
         registered = er.async_get(hass).async_get(self.zone)
         if registered is not None:
-            if registered.name or registered.original_name:
-                return str(registered.name or registered.original_name)
+            if registered.name:
+                return str(registered.name)  # set by the user: the full name
             device = dr.async_get(hass).async_get(registered.device_id) if registered.device_id else None
-            if device is not None and (device.name_by_user or device.name):
-                return str(device.name_by_user or device.name)  # entity named after its device
+            device_name = (device.name_by_user or device.name) if device is not None else None
+            if registered.has_entity_name and device_name:
+                # As HA composes it: "<device> <entity>", or just the device.
+                parts = [device_name, registered.original_name]
+                return " ".join(str(part) for part in parts if part)
+            if registered.original_name:
+                return str(registered.original_name)
         return self.zone.split(".", 1)[-1].replace("_", " ").capitalize()
 
     async def async_added_to_hass(self) -> None:
