@@ -231,7 +231,9 @@ if HAS_HA_FIXTURES:
         await hass.config.async_set_time_zone("Europe/Amsterdam")
         freezer.move_to(local(3, 17, 10))
         async_mock_service(hass, "climate", "set_temperature")
-        entry = MockConfigEntry(domain=DOMAIN, data={**ENTRY, "zones": [{"climate_entity": "climate.guest_room"}]})
+        entry = MockConfigEntry(
+            domain=DOMAIN, title="Thermoshift", data={**ENTRY, "zones": [{"climate_entity": "climate.guest_room"}]}
+        )
         entry.add_to_hass(hass)
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
