@@ -11,6 +11,7 @@ if HAS_HA_FIXTURES:
     from zoneinfo import ZoneInfo
 
     import pytest
+    import voluptuous as vol
     from homeassistant.core import HomeAssistant
     from homeassistant.exceptions import ServiceValidationError
     from homeassistant.helpers import entity_registry as er
@@ -217,7 +218,7 @@ if HAS_HA_FIXTURES:
                 DOMAIN, "pause_zone", {"entity_id": "climate.attic", "duration": {"hours": 1}}, blocking=True
             )
         assert err.value.translation_key == "zone_not_loaded"
-        with pytest.raises(ServiceValidationError):  # too long
+        with pytest.raises(vol.Invalid):  # too long
             await hass.services.async_call(
                 DOMAIN, "pause_zone", {"entity_id": STUDY, "duration": {"days": 3000}}, blocking=True
             )
