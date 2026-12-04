@@ -106,16 +106,22 @@ ends with green tests and is shippable on its own.
   translation-key safe (`[a-z0-9_-]`; hassfest checks).
 - Entities (HA glue in `switch.py`, `sensor.py`, `binary_sensor.py`; values
   from the pure `views.py`), one service device per entry: `enabled` switch,
-  `strategy` enum sensor (attribute `plan`: merged steps for 48 h, not
+  `strategy` enum sensor (attribute `plan`: merged steps for 24 h, not
   recorded), `peak_active` binary sensor (reusable in other automations),
   per zone an `offset` sensor (status/desired/baseline attributes) and an
   `override` binary sensor. Unique ids `<entry_id>_<key>` /
   `<entry_id>_<climate entity>_<key>`; setup removes entities of zones no
   longer configured. Entities refresh on the runtime's dispatcher signal.
-- Services (`services.py`, registered once by the first entry): `replan`,
+  Zone names come from the thermostat's state, else the entity/device
+  registry (loaded before integrations at startup), else its object id.
+  The runtime keeps planning while disabled (peak entities stay useful);
+  `enabled` only gates what zones do.
+- Services (`services.py`, registered by the first loaded entry, removed
+  with the last): `replan`,
   `pause_zone` (climate entities + duration: back to the zone's own setpoint,
-  `ZoneStatus.PAUSED`, persisted as `paused_until`), `resume_zone`. Unknown
-  zones raise `ServiceValidationError` (`not_a_zone`).
+  `ZoneStatus.PAUSED`, persisted as `paused_until`, max 30 days),
+  `resume_zone` (setbacks then wait for the rate limit). Errors:
+  `ServiceValidationError` `not_a_zone` / `zone_not_loaded`.
 - CI runs the tests and hassfest/HACS validation on every branch push;
   HA-harness tests only run there.
 
