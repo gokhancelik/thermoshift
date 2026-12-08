@@ -12,4 +12,6 @@ NAME: Final = "Thermoshift"
 # config-entry migration (Phase 6).
 CONF_HEAT_SOURCE: Final = "heat_source"
 HEAT_SOURCE_HEAT_PUMP: Final = "heat_pump"
+# Chosen at the end of setup; the switch's stored state takes over afterwards.
+CONF_START_OBSERVE_ONLY: Final = "start_observe_only"
 DEFAULT_HEAT_SOURCE: Final = HEAT_SOURCE_HEAT_PUMP

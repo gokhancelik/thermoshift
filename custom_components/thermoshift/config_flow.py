@@ -30,7 +30,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import selector
 from homeassistant.util import dt as dt_util
 
-from .const import CONF_HEAT_SOURCE, DEFAULT_HEAT_SOURCE, DOMAIN, NAME
+from .const import CONF_HEAT_SOURCE, CONF_START_OBSERVE_ONLY, DEFAULT_HEAT_SOURCE, DOMAIN, NAME
 from .flow_helpers import (
     DEFAULT_MAX_PREHEAT_DELTA,
     DEFAULT_MIN_TEMP,
@@ -360,15 +360,22 @@ class ThermoshiftConfigFlow(_Steps, ConfigFlow, domain=DOMAIN):
             names.append(f"- {name or zone[CONF_CLIMATE_ENTITY]}")
         return self.async_show_menu(
             step_id="zone_menu",
-            menu_options=["finish", "zone"],
+            menu_options=["finish", "finish_observe", "zone"],
             description_placeholders={"zones": "\n".join(names)},
         )
 
     async def async_step_finish(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         return self._create()
 
-    def _create(self) -> ConfigFlowResult:
-        return self.async_create_entry(title=NAME, data={**self._config, CONF_ZONES: self._zones})
+    async def async_step_finish_observe(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Finish without ever touching a thermostat (e.g. another optimiser runs)."""
+        return self._create(observe_only=True)
+
+    def _create(self, *, observe_only: bool = False) -> ConfigFlowResult:
+        data = {**self._config, CONF_ZONES: self._zones}
+        if observe_only:
+            data[CONF_START_OBSERVE_ONLY] = True
+        return self.async_create_entry(title=NAME, data=data)
 
 
 class ThermoshiftOptionsFlow(_Steps, OptionsFlow):

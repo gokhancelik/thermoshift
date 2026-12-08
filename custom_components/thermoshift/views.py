@@ -85,7 +85,10 @@ def zone_offset(decision: ZoneDecision | None) -> float | None:
 
 
 def zone_attributes(
-    decision: ZoneDecision | None, paused_until: datetime | None, now: datetime
+    decision: ZoneDecision | None,
+    paused_until: datetime | None,
+    now: datetime,
+    observe_only: bool = False,
 ) -> dict[str, Any]:
     if decision is None:
         return {}
@@ -97,4 +100,6 @@ def zone_attributes(
         "baseline": decision.baseline,
         "waiting": decision.rate_limited,
         "paused_until": _iso(paused_until) if paused_until else None,
+        # True: offset and desired are what it would set, not what it set.
+        "observe_only": observe_only,
     }

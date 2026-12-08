@@ -293,7 +293,7 @@ if HAS_HA_FIXTURES:
         result = await to_zone_step(hass)
         result = await hass.config_entries.flow.async_configure(result["flow_id"], {"climate_entity": LIVING})
         assert result["type"] is FlowResultType.MENU and result["step_id"] == "zone_menu"
-        assert result["menu_options"] == ["finish", "zone"]
+        assert result["menu_options"] == ["finish", "finish_observe", "zone"]
         assert result["description_placeholders"]["zones"] == f"- {LIVING}"
         result = await choose(hass, result, "zone")  # chosen by mistake
         result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
@@ -382,6 +382,28 @@ if HAS_HA_FIXTURES:
         result = await choose(hass, result, "finish")
         assert result["type"] is FlowResultType.CREATE_ENTRY
         assert result["data"]["zones"][0]["climate_entity"] == "climate.floor"
+
+    async def test_finish_in_observe_only_mode_never_writes(hass: HomeAssistant, env) -> None:
+        calls = env
+        prices = hourly()
+        for item in prices:
+            if datetime.fromisoformat(item["start_iso"]).hour in (17, 18):
+                item["price"] = 1.5  # set up in the middle of a peak
+        hass.states.async_set(PRICE, "1.5", {"unit_of_measurement": "EUR/kWh", "hourly_prices": prices})
+        result = await to_zone_step(hass)
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {"climate_entity": LIVING})
+        result = await choose(hass, result, "finish_observe")
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        await hass.async_block_till_done()
+        entry = hass.config_entries.async_entries(DOMAIN)[0]
+        assert entry.runtime_data.observe_only is True
+        assert entry.runtime_data.decisions[LIVING].offset == -2.0
+        assert not calls
+        # The switch's state wins over the setup choice after a reload.
+        await entry.runtime_data.async_set_observe_only(False)
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+        assert entry.runtime_data.observe_only is False
 
     async def test_declined_odd_thermostat_can_still_go_back(hass: HomeAssistant, env) -> None:
         hass.states.async_set(LIVING, "heat", {"temperature": 21.0, "friendly_name": "Living room"})

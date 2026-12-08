@@ -123,6 +123,52 @@ if HAS_HA_FIXTURES:
         assert hass.states.get(switch).state == "on"
         assert sorted(c.data["temperature"] for c in calls[-2:]) == [19.0, 19.0]
 
+    async def test_observe_only(hass: HomeAssistant, env, freezer) -> None:
+        entry, calls = env
+        switch = eid(hass, entry, "switch", "observe_only")
+        assert hass.states.get(switch).state == "off"
+        before = len(calls)
+        await hass.services.async_call("switch", "turn_on", {"entity_id": switch}, blocking=True)
+        await hass.async_block_till_done()
+        # Its own setbacks are taken back, then it only watches.
+        assert sorted(c.data["temperature"] for c in calls[before:]) == [21.0, 21.0]
+        set_thermostat(hass, LIVING, 21.0)
+        set_thermostat(hass, STUDY, 21.0)
+        await hass.async_block_till_done()
+        before = len(calls)
+        await tick(hass, freezer, local(3, 17, 45))
+        assert len(calls) == before
+        offset = hass.states.get(eid(hass, entry, "sensor", f"{LIVING}_offset"))
+        assert float(offset.state) == -2.0
+        assert offset.attributes["observe_only"] is True
+        assert offset.attributes["desired"] == 19.0 and offset.attributes["baseline"] == 21.0
+        strategy = hass.states.get(eid(hass, entry, "sensor", "strategy"))
+        assert strategy.state == "setback" and strategy.attributes["observe_only"] is True
+        # A change by someone else is simply the new normal, not an override.
+        set_thermostat(hass, LIVING, 19.0)
+        await hass.async_block_till_done()
+        offset = hass.states.get(eid(hass, entry, "sensor", f"{LIVING}_offset"))
+        assert offset.attributes["baseline"] == 19.0 and offset.attributes["desired"] == 17.0
+        assert hass.states.get(eid(hass, entry, "binary_sensor", f"{LIVING}_override")).state == "off"
+        # Persisted across a reload, still without writing.
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+        assert hass.states.get(switch).state == "on"
+        assert len(calls) == before
+        # Disabled wins over observing.
+        enabled = eid(hass, entry, "switch", "enabled")
+        await hass.services.async_call("switch", "turn_off", {"entity_id": enabled}, blocking=True)
+        await hass.async_block_till_done()
+        offset = hass.states.get(eid(hass, entry, "sensor", f"{LIVING}_offset"))
+        assert offset.attributes["status"] == "disabled" and float(offset.state) == 0.0
+        # Control again: setbacks start from the current setpoints.
+        await hass.services.async_call("switch", "turn_on", {"entity_id": enabled}, blocking=True)
+        await hass.services.async_call("switch", "turn_off", {"entity_id": switch}, blocking=True)
+        await tick(hass, freezer, local(3, 18, 30))
+        assert {(c.data["entity_id"], c.data["temperature"]) for c in calls[before:]} == {
+            (LIVING, 17.0), (STUDY, 19.0),
+        }
+
     async def test_override_sensor(hass: HomeAssistant, env) -> None:
         entry, _ = env
         set_thermostat(hass, LIVING, 20.5)  # the user turns it up

@@ -15,7 +15,9 @@ All decisions are made by the pure modules (``price_source``, ``planner``,
 * raises a repair issue when prices stay unavailable, while zones without a
   valid plan step fall back to their own schedule;
 * restores every zone's own setpoint when the entry is disabled or removed
-  (not on a reload: persisted memory continues from where it was).
+  (not on a reload: persisted memory continues from where it was);
+* in observe-only mode writes nothing except taking its own setbacks back, and
+  reports what it would have set.
 """
 
 from __future__ import annotations
@@ -39,7 +41,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .comfort import comfort_windows
-from .const import DOMAIN
+from .const import CONF_START_OBSERVE_ONLY, DOMAIN
 from .controller import ThermostatView, ZoneController, ZoneDecision, ZoneMemory, ZoneStatus
 from .persistence import deserialize_days, serialize_days
 from .planner import DayDecisions, PeakSetbackPlanner, Plan, PlanRequest, Window
@@ -117,6 +119,7 @@ class ThermoshiftRuntime:
         self.decisions: dict[str, ZoneDecision] = {}
         self.plan: Plan | None = None
         self.enabled = True
+        self.observe_only = False
         self.price_error: str | None = None
         self._price_error_since: datetime | None = None
         self._days: DayDecisions | None = None
@@ -198,7 +201,15 @@ class ThermoshiftRuntime:
         await self.async_update()
 
     async def async_set_enabled(self, enabled: bool) -> None:
-        self.enabled = enabled
+        async with self._lock:  # never flips between two zones of a running cycle
+            self.enabled = enabled
+            await self._store.async_save(self._data_to_save())  # survives a crash
+        await self.async_update()
+
+    async def async_set_observe_only(self, observe_only: bool) -> None:
+        async with self._lock:
+            self.observe_only = observe_only
+            await self._store.async_save(self._data_to_save())
         await self.async_update()
 
     def _unsubscribe(self) -> None:
@@ -334,13 +345,16 @@ class ThermoshiftRuntime:
         controller = self.zones[entity_id]
         window = self.hass.states.get(zone.window_entity) if zone.window_entity else None
         view = thermostat_view(self.hass.states.get(entity_id), window)
-        decision = controller.evaluate(view, step, now, enabled=enabled)
+        # Observing: control as if disabled (own setbacks are taken back, nothing
+        # else is written), but report what the plan would set.
+        observing = enabled and self.observe_only
+        decision = controller.evaluate(view, step, now, enabled=enabled and not observing)
         if restore and decision.status is ZoneStatus.INACTIVE:
             # Window open / away: still take our setpoint back off the device.
             value = controller.restore_value(view)
             if value is not None:
                 decision = ZoneDecision(ZoneStatus.DISABLED, write=value, desired=value, baseline=value)
-        self.decisions[entity_id] = decision
+        self.decisions[entity_id] = controller.preview(view, step, now) if observing else decision
         if decision.write is None:
             return
         retry_at = self._retry_at.get(entity_id)
@@ -444,6 +458,7 @@ class ThermoshiftRuntime:
     def _data_to_save(self) -> dict[str, Any]:
         return {
             "enabled": self.enabled,
+            "observe_only": self.observe_only,
             "planner_key": self.config.planner_key,
             "days": serialize_days(self._days or {}),
             "zones": {eid: c.memory.to_dict() for eid, c in self.zones.items()},
@@ -456,6 +471,9 @@ class ThermoshiftRuntime:
     async def _async_load(self) -> None:
         data = await self._store.async_load() or {}
         self.enabled = bool(data.get("enabled", True))
+        self.observe_only = bool(
+            data.get("observe_only", self.entry.data.get(CONF_START_OBSERVE_ONLY, False))
+        )
         if data.get("planner_key") == self.config.planner_key:
             self._days = deserialize_days(data.get("days"))  # options unchanged
         for entity_id, raw in (data.get("zones") or {}).items():

@@ -13,6 +13,12 @@ your own `climate` entities and price sensor.
 > thermostats and heat pump for the first days. Savings are not measured or
 > reported yet.
 
+> **Run only one price optimiser.** If something else already lowers your
+> setpoints by electricity price (a feature of your thermostat or heat pump
+> app, or your own automation), the two add up and rooms get much colder than
+> either intends. Turn the other one off, or finish setup in
+> [observe-only mode](#observe-only-mode).
+
 ## Requirements
 
 - Home Assistant 2025.11 or newer, with °C as the unit system.
@@ -42,10 +48,32 @@ your own `climate` entities and price sensor.
    any hour may be set back. Weather, power sensor and backup heater can be
    selected but are **not used yet**.
 3. **Zones.** Add each thermostat Thermoshift may set back. After each one,
-   choose *Add another zone* or *Finish setup*. Pick room thermostats only,
+   add another zone or finish: either start controlling, or finish in
+   [observe-only mode](#observe-only-mode). Pick room thermostats only,
    never a control for your heat pump's heating curve or flow temperature.
 
-Everything can be changed later under *Configure*.
+Unless you finish in observe-only mode, Thermoshift controls the zones as soon
+as setup finishes. Everything can be changed later under *Configure*.
+
+## Observe-only mode
+
+Finish setup in observe-only mode, or turn on
+`switch.thermoshift_observe_only` later, to see what Thermoshift would do
+without letting it set any thermostat. Use it to try the settings first, or to
+compare its plan with another optimiser.
+
+- The plan, strategy and peak entities work as usual. The strategy sensor says
+  `setback` during a peak although nothing is set; automations can check its
+  `observe_only` attribute.
+- Each zone's offset sensor shows what the plan **asks for**, not what was set,
+  with the attribute `observe_only: true`. These values are in the sensor's
+  history too. In control mode the actual setpoint can differ, for example
+  because changes are spaced out and recovery is gradual.
+- Turning it on during a setback of Thermoshift's own puts those zones back on
+  their own setpoint at once, as disabling does. A zone that is off, away or
+  has its window open is restored when it is active again.
+- The offset starts from what the thermostat shows now. If another optimiser
+  has already lowered it, Thermoshift's offset comes on top.
 
 ## How it works
 
@@ -107,7 +135,8 @@ check it by hand.
 | Entity | Description |
 |---|---|
 | `switch.thermoshift_enabled` | Off: every zone goes back to its own setpoint. |
-| `sensor.thermoshift_strategy` | `normal`, `setback`, `recovery`, `preheat`, `fallback` (no prices) or `disabled`. Attributes: next peak and the `plan` for 24 hours. |
+| `switch.thermoshift_observe_only` | On: show what it would do without setting thermostats. |
+| `sensor.thermoshift_strategy` | `normal`, `setback`, `recovery`, `preheat`, `fallback` (no prices) or `disabled`. Attributes: next peak, `observe_only` and the `plan` for 24 hours. |
 | `binary_sensor.thermoshift_peak_active` | On during a peak window, also while Thermoshift is switched off. |
 | `sensor.thermoshift_<zone>_offset` | Offset from the zone's own setpoint, with status and target as attributes. |
 | `binary_sensor.thermoshift_<zone>_manual_override` | On while a manual change is being respected. |

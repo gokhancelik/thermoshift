@@ -47,6 +47,7 @@ class StrategySensor(ThermoshiftEntity, SensorEntity):
         runtime, now = self.runtime, dt_util.utcnow()
         peak = next_window(runtime.plan.peak_windows, now) if runtime.plan else None
         return {
+            "observe_only": runtime.observe_only,
             "price_error": runtime.price_error,
             "next_peak_start": peak.start.isoformat() if peak else None,
             "next_peak_end": peak.end.isoformat() if peak else None,
@@ -68,4 +69,9 @@ class ZoneOffsetSensor(ThermoshiftEntity, SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         memory = self.runtime.zones[self.zone].memory
-        return zone_attributes(self.runtime.decisions.get(self.zone), memory.paused_until, dt_util.utcnow())
+        return zone_attributes(
+            self.runtime.decisions.get(self.zone),
+            memory.paused_until,
+            dt_util.utcnow(),
+            observe_only=self.runtime.observe_only,
+        )

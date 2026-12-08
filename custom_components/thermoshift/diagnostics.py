@@ -68,6 +68,7 @@ async def async_get_config_entry_diagnostics(
     result.update(
         now=now.isoformat(),
         enabled=saved["enabled"],
+        observe_only=saved["observe_only"],
         planner=runtime.config.planner_key,
         prices={
             "error": runtime.price_error,

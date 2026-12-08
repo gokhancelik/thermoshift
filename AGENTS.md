@@ -108,7 +108,8 @@ ends with green tests and is shippable on its own.
   no longer ours, controlled by another entry, or after 24 h. Select option values must be
   translation-key safe (`[a-z0-9_-]`; hassfest checks).
 - Entities (HA glue in `switch.py`, `sensor.py`, `binary_sensor.py`; values
-  from the pure `views.py`), one service device per entry: `enabled` switch,
+  from the pure `views.py`), one service device per entry: `enabled` and
+  `observe_only` switches,
   `strategy` enum sensor (attribute `plan`: merged steps for 24 h, not
   recorded), `peak_active` binary sensor (reusable in other automations),
   per zone an `offset` sensor (status/desired/baseline attributes) and an
@@ -119,6 +120,12 @@ ends with green tests and is shippable on its own.
   registry (loaded before integrations at startup), else its object id.
   The runtime keeps planning while disabled (peak entities stay useful);
   `enabled` only gates what zones do.
+- Observe-only (persisted, default off): zones are evaluated as disabled (so
+  our own setbacks are restored and nothing else is written) and
+  `ZoneController.preview`, which changes no memory, supplies the entity
+  values. Disabled wins over observing. Setup can finish observing
+  (`entry.data[start_observe_only]`, only the default until the Store has the
+  switch state), so nothing is ever written first.
 - Services (`services.py`, registered by the first loaded entry, removed
   with the last): `replan`,
   `pause_zone` (climate entities + duration: back to the zone's own setpoint,

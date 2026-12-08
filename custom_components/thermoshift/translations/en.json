@@ -72,7 +72,8 @@
         "title": "Zones",
         "description": "Added so far:\n\n{zones}\n\nClosing this window before you finish discards the setup.",
         "menu_options": {
-          "finish": "Finish setup",
+          "finish": "Finish setup and start controlling",
+          "finish_observe": "Finish in observe-only mode (set no thermostat)",
           "zone": "Add another zone"
         }
       }
@@ -289,6 +290,9 @@
     "switch": {
       "enabled": {
         "name": "Enabled"
+      },
+      "observe_only": {
+        "name": "Observe only"
       }
     },
     "sensor": {

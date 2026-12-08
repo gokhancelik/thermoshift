@@ -279,6 +279,34 @@ class ZoneController:
         until = self.memory.paused_until
         return until is not None and now < until
 
+    def preview(self, view: ThermostatView, step: PlanStep | None, now: datetime) -> ZoneDecision:
+        """What the zone would be set to if it were controlled. Changes nothing.
+
+        For observe-only mode, after ``evaluate(..., enabled=False)`` has
+        updated the baseline. No rate limit or ramp: it shows the plan.
+        """
+        baseline = self.memory.baseline
+        if not view.active or baseline is None:
+            return ZoneDecision(ZoneStatus.INACTIVE, baseline=baseline)
+        desired = baseline
+        if self.paused(now):
+            status = ZoneStatus.PAUSED
+        elif step is None:
+            status = ZoneStatus.FALLBACK
+        elif self.settings.excluded:
+            status = ZoneStatus.EXCLUDED
+        else:
+            desired = compute_target(
+                baseline,
+                step.offset,
+                min_temp=self.settings.min_temp,
+                max_above_scheduled=self.settings.max_preheat_delta,
+                step=self._step(view),
+            )
+            status = _STATUS_FOR_REASON[step.reason]
+        desired = self._clamp(desired, view, baseline)
+        return ZoneDecision(status, desired=desired, baseline=baseline, offset=desired - baseline)
+
     def evaluate(
         self,
         view: ThermostatView,

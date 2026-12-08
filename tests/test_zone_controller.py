@@ -485,3 +485,45 @@ def test_random_sequences_respect_bounds_and_rate_limit(seed: int) -> None:
     if not meddled:
         # Without anyone else touching it, the baseline never drifts.
         assert t.zone.memory.baseline == initial
+
+
+def test_preview_shows_the_plan_without_changing_anything() -> None:
+    zone = ZoneController()
+    zone.evaluate(view(21.0), step(-2.0), T0, enabled=False)
+    before = zone.memory.to_dict()
+    decision = zone.preview(view(21.0), step(-2.0), T0)
+    assert (decision.status, decision.desired, decision.offset) == (ZoneStatus.SETBACK, 19.0, -2.0)
+    assert decision.write is None
+    assert zone.preview(view(21.0), None, T0).status is ZoneStatus.FALLBACK
+    assert zone.preview(view(21.0, window_open=True), step(-2.0), T0).status is ZoneStatus.INACTIVE
+    assert zone.memory.to_dict() == before
+    zone.memory.paused_until = T0 + MIN
+    assert zone.preview(view(21.0), step(-2.0), T0).status is ZoneStatus.PAUSED
+    zone.memory.paused_until = None
+    zone.settings = ZoneSettings(excluded=True)
+    assert zone.preview(view(21.0), step(-2.0), T0).desired == 21.0
+
+
+@pytest.mark.parametrize("seed", range(200))
+def test_observing_only_ever_writes_the_baseline(seed: int) -> None:
+    """Observe-only evaluates zones as disabled: whatever happened before and
+    whatever others do to the thermostat, a write only gives it its own value."""
+    rng = random.Random(seed)
+    device = Thermostat(
+        21.0, delay=rng.choice([0, 0, 2, 5]),
+        failures=random.Random(seed + 1) if rng.random() < 0.5 else None,
+    )
+    control_ticks = rng.choice([0, 1, 3, 10])  # 0: observing from the first cycle
+    now = T0
+    for _ in range(control_ticks):
+        device.tick(step(-2.0), now)
+        now += 15 * MIN
+    for _ in range(60):
+        if rng.random() < 0.2:
+            device.target = rng.choice([17.0, 19.0, 20.0, 21.0, 22.0])
+        decision = device.tick(step(-2.0), now, enabled=False)
+        if decision.write is not None:
+            assert control_ticks, "never controlled: nothing to take back"
+            assert decision.write == decision.baseline == device.zone.memory.baseline
+        now += 15 * MIN
+
