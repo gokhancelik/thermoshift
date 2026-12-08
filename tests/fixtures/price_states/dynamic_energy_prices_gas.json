@@ -1,9 +1,9 @@
 {
-  "entity_id": "sensor.essent_current_gas_price",
+  "entity_id": "sensor.provider_current_gas_price",
   "state": "1.82776",
   "attributes": {
     "state_class": "measurement",
-    "provider": "essent",
+    "provider": "example",
     "hourly_prices": [
       {
         "start": "00:00",
@@ -175,7 +175,7 @@
       }
     ],
     "unit_of_measurement": "EUR/m³",
-    "friendly_name": "Essent Current gas price"
+    "friendly_name": "Provider Current gas price"
   },
   "last_changed": "2026-12-03T05:00:00.028778+00:00"
 }

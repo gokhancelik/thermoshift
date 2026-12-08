@@ -21,14 +21,14 @@ from custom_components.thermoshift.price_source import (
 
 from .price_helpers import AMS, load_state
 
-ESSENT = "dynamic_energy_prices_essent.json"
+CAPTURED = "dynamic_energy_prices.json"
 
 
-# --- dynamic_energy_prices (real Essent capture) ---------------------------
+# --- dynamic_energy_prices (captured state) ---------------------------
 
 
-def test_essent_real_state_is_detected() -> None:
-    detection = detect(load_state(ESSENT))
+def test_captured_state_is_detected() -> None:
+    detection = detect(load_state(CAPTURED))
     assert detection.adapter.name == "dynamic_energy_prices"
     # 72 hourly slots (yesterday + today + tomorrow) -> 288 quarter-hours
     assert detection.slot_count == 72 * 4
@@ -37,8 +37,8 @@ def test_essent_real_state_is_detected() -> None:
     assert all(slot.minutes == 15 for slot in detection.slots)
 
 
-def test_essent_values_and_utc_normalisation() -> None:
-    slots = DynamicEnergyPricesAdapter().read(load_state(ESSENT))
+def test_captured_values_and_utc_normalisation() -> None:
+    slots = DynamicEnergyPricesAdapter().read(load_state(CAPTURED))
     first = slots[0]
     assert first.start.tzinfo is UTC
     assert first.start.astimezone(AMS) == datetime(2026, 12, 2, 0, 0, tzinfo=AMS)
@@ -46,10 +46,10 @@ def test_essent_values_and_utc_normalisation() -> None:
     assert [s.start for s in slots] == sorted(s.start for s in slots)
 
 
-def test_essent_gas_sensor_is_rejected_by_unit() -> None:
+def test_captured_gas_sensor_is_rejected_by_unit() -> None:
     """Same format, but EUR/m³: picking the gas sensor must fail loudly."""
     with pytest.raises(PriceSourceError) as err:
-        detect(load_state("dynamic_energy_prices_essent_gas.json"))
+        detect(load_state("dynamic_energy_prices_gas.json"))
     assert err.value.code == UNSUPPORTED_UNIT
 
 

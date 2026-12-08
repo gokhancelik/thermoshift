@@ -83,7 +83,14 @@ def read_slots(adapter: PriceAdapter, state: StateLike | None) -> list[PriceSlot
     """Read a state with a known adapter and resample it to 15 minutes."""
     if is_unavailable(state):
         raise PriceSourceError(SENSOR_UNAVAILABLE, "price sensor is unavailable")
-    slots = resample(adapter.read(state))
+    try:
+        slots = resample(adapter.read(state))
+    except PriceSourceError:
+        raise
+    except Exception as err:  # any sensor can hold anything: never break the caller
+        raise PriceSourceError(
+            INVALID_PRICE_DATA, f"could not read the price list ({type(err).__name__})"
+        ) from err
     if not slots:
         raise PriceSourceError(INVALID_PRICE_DATA, "no complete 15-minute price slots")
     return slots

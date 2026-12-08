@@ -7,6 +7,7 @@ from tests.conftest import HAS_HA_FIXTURES, requires_ha
 pytestmark = requires_ha
 
 if HAS_HA_FIXTURES:
+    import json
     from datetime import datetime, timedelta
     from zoneinfo import ZoneInfo
 
@@ -23,6 +24,7 @@ if HAS_HA_FIXTURES:
     )
 
     from custom_components.thermoshift.const import DOMAIN
+    from custom_components.thermoshift.diagnostics import async_get_config_entry_diagnostics
 
     AMS = ZoneInfo("Europe/Amsterdam")
     LIVING = "climate.living"
@@ -269,3 +271,21 @@ if HAS_HA_FIXTURES:
         assert attic == "sensor.thermoshift_attic_trv_offset"  # never the raw "climate_..." id
         living = hass.states.get(eid(hass, entry, "sensor", "climate.living_room_thermostat_offset"))
         assert living.attributes["friendly_name"] == "Thermoshift Living room Thermostat offset"
+
+    async def test_diagnostics(hass: HomeAssistant, env) -> None:
+        entry, _ = env
+        result = await async_get_config_entry_diagnostics(hass, entry)
+        text = json.dumps(result)  # the download must be JSON serialisable
+        assert result["prices"]["reading"]["slots"] == 192 and result["prices"]["error"] is None
+        assert result["prices"]["sensor"]["attributes"]["hourly_prices"]["length"] == 48
+        living = result["zones"][LIVING]
+        assert living["decision"]["status"] == "setback" and living["memory"]["baseline"] == 21.0
+        assert living["thermostat"]["temperature"] == 19.0 and "friendly_name" not in text
+        assert result["plan"]["peak_windows"] and result["plan"]["days"]
+
+    async def test_diagnostics_of_an_unloaded_entry(hass: HomeAssistant, env) -> None:
+        entry, _ = env
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        result = await async_get_config_entry_diagnostics(hass, entry)
+        json.dumps(result)
+        assert result["entry"]["data"]["price_entity"] == PRICE and "zones" not in result

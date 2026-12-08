@@ -27,6 +27,8 @@ ends with green tests and is shippable on its own.
   each state change. Error `code`s are the config-flow error keys;
   `sensor_unavailable` is transient (keep the last plan until it is stale).
 - Items with a `None` price or start become gaps; only malformed values raise.
+  `read_slots` turns any other exception into `invalid_price_data`: callers
+  only ever handle `PriceSourceError`.
 - `planner/`: a `Planner` turns a `PlanRequest` (15-min prices, local tz,
   optional comfort windows) into a `Plan` of per-slot **offsets** (°C relative
   to the zone's own scheduled target) plus `peak_windows`. `targets.compute_target`
@@ -122,6 +124,13 @@ ends with green tests and is shippable on its own.
   `ZoneStatus.PAUSED`, persisted as `paused_until`, max 30 days),
   `resume_zone` (setbacks then wait for the rate limit). Errors:
   `ServiceValidationError` `not_a_zone` / `zone_not_loaded`.
+- Diagnostics: `diagnostics.py` (glue) + `diagnostics_data.py` (pure). Files
+  get posted in public issues, so copy by allow-list only: the price sensor
+  can be any sensor, so only its shape, times and price values go in (other
+  values as their type);
+  thermostat attributes are listed explicitly; no entry title or names.
+- `README.md` is the user documentation: update it with every behaviour,
+  option, entity or action change, and don't describe unbuilt features.
 - CI runs the tests and hassfest/HACS validation on every branch push;
   HA-harness tests only run there.
 

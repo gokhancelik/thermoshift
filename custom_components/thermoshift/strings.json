@@ -36,10 +36,10 @@
           "backup_heater_entity": "Backup heater"
         },
         "data_description": {
-          "weather_entity": "Outdoor temperature forecast, for smarter planning later.",
+          "weather_entity": "Not used yet: outdoor temperature forecast for a later planner.",
           "schedule_entity": "A schedule helper that is on during the hours you want comfort. With \"only during comfort hours\" (the default), setbacks only happen inside them. Without a schedule, any hour may be set back.",
-          "power_entity": "Improves savings estimates later.",
-          "backup_heater_entity": "Shows when the resistive backup heater runs."
+          "power_entity": "Not used yet: for savings estimates later.",
+          "backup_heater_entity": "Not used yet: to detect the resistive backup heater later."
         }
       },
       "zone": {
@@ -56,7 +56,7 @@
         },
         "data_description": {
           "climate_entity": "A room thermostat or radiator valve. Don't pick a climate entity that controls your heat pump's flow temperature or heating curve: Thermoshift only changes room setpoints.",
-          "emitter_type": "Underfloor heating reacts slowly; radiators quickly.",
+          "emitter_type": "Underfloor heating reacts slowly, radiators quickly. Stored for later planners.",
           "min_temp": "A setback never goes below this (or below the schedule, if that is lower).",
           "window_entity": "While it is open, Thermoshift leaves the zone alone.",
           "excluded": "For rooms that must stay warm (e.g. a nursery). The zone is still listed."
@@ -118,7 +118,7 @@
           "preheat_minutes": "Pre-heat up to"
         },
         "data_description": {
-          "setback_delta": "How much lower the setpoint goes during the peak.",
+          "setback_delta": "How much lower the setpoint goes during the peak. With underfloor heating, try 1 °C.",
           "peak_hours_per_day": "A multiple of the time between setpoint changes.",
           "contiguous": "Off: pick the most expensive blocks anywhere in the day.",
           "only_during_comfort": "Only set back inside the comfort schedule (needs a schedule under Optional inputs).",
@@ -140,10 +140,10 @@
           "backup_heater_entity": "Backup heater"
         },
         "data_description": {
-          "weather_entity": "Outdoor temperature forecast, for smarter planning later.",
+          "weather_entity": "Not used yet: outdoor temperature forecast for a later planner.",
           "schedule_entity": "A schedule helper that is on during the hours you want comfort. With \"only during comfort hours\" (the default), setbacks only happen inside them. Without a schedule, any hour may be set back.",
-          "power_entity": "Improves savings estimates later.",
-          "backup_heater_entity": "Shows when the resistive backup heater runs."
+          "power_entity": "Not used yet: for savings estimates later.",
+          "backup_heater_entity": "Not used yet: to detect the resistive backup heater later."
         }
       },
       "price": {
@@ -182,7 +182,7 @@
         },
         "data_description": {
           "climate_entity": "A room thermostat or radiator valve. Don't pick a climate entity that controls your heat pump's flow temperature or heating curve: Thermoshift only changes room setpoints.",
-          "emitter_type": "Underfloor heating reacts slowly; radiators quickly.",
+          "emitter_type": "Underfloor heating reacts slowly, radiators quickly. Stored for later planners.",
           "min_temp": "A setback never goes below this (or below the schedule, if that is lower).",
           "window_entity": "While it is open, Thermoshift leaves the zone alone.",
           "excluded": "For rooms that must stay warm (e.g. a nursery). The zone is still listed."
@@ -206,7 +206,7 @@
         },
         "data_description": {
           "climate_entity": "A room thermostat or radiator valve. Don't pick a climate entity that controls your heat pump's flow temperature or heating curve: Thermoshift only changes room setpoints.",
-          "emitter_type": "Underfloor heating reacts slowly; radiators quickly.",
+          "emitter_type": "Underfloor heating reacts slowly, radiators quickly. Stored for later planners.",
           "min_temp": "A setback never goes below this (or below the schedule, if that is lower).",
           "window_entity": "While it is open, Thermoshift leaves the zone alone.",
           "excluded": "For rooms that must stay warm (e.g. a nursery). The zone is still listed."

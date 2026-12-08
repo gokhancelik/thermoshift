@@ -28,7 +28,7 @@ def factor_to_eur_per_kwh(unit: str | None) -> float:
     Unknown or missing units raise instead of being guessed: a wrong factor
     of 1000 would silently wreck every decision downstream.
     """
-    if not unit:
+    if not unit or not isinstance(unit, str):
         raise PriceSourceError(UNSUPPORTED_UNIT, "price sensor has no unit")
     factor = _FACTORS.get(_normalise(unit))
     if factor is None:

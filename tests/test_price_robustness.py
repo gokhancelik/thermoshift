@@ -65,7 +65,7 @@ def test_null_first_price_does_not_pick_another_key() -> None:
 
 
 def test_null_prices_in_dynamic_energy_prices_format() -> None:
-    state = load_state("dynamic_energy_prices_essent.json")
+    state = load_state("dynamic_energy_prices.json")
     items = [dict(item) for item in state.attributes["hourly_prices"]]
     items[-1]["price"] = None
     patched = RawState(state.entity_id, state.state, {**state.attributes, "hourly_prices": items})
@@ -201,7 +201,7 @@ def test_resolved_adapter_ignores_new_lookalike_attributes() -> None:
 
 
 def test_dynamic_energy_prices_config_round_trips() -> None:
-    state = load_state("dynamic_energy_prices_essent.json")
+    state = load_state("dynamic_energy_prices.json")
     detection = detect(state)
     assert detection.config == {"adapter": "dynamic_energy_prices"}
     assert read_slots(build_adapter(detection.config), state) == detection.slots

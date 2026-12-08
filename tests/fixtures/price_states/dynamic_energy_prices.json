@@ -1,9 +1,9 @@
 {
-  "entity_id": "sensor.essent_current_electricity_price",
+  "entity_id": "sensor.provider_current_electricity_price",
   "state": "0.53537",
   "attributes": {
     "state_class": "measurement",
-    "provider": "essent",
+    "provider": "example",
     "price_breakdown": {
       "market_price": 0.39924,
       "supplier_markup": 0.02528,
@@ -516,7 +516,7 @@
       }
     ],
     "unit_of_measurement": "EUR/kWh",
-    "friendly_name": "Essent Current electricity price"
+    "friendly_name": "Provider Current electricity price"
   },
   "last_changed": "2026-12-03T21:00:00.009445+00:00"
 }

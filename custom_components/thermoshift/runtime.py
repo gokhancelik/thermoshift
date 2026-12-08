@@ -433,6 +433,14 @@ class ThermoshiftRuntime:
 
     # --- persistence ------------------------------------------------------------------------
 
+    def diagnostic_state(self) -> dict[str, Any]:
+        """The persisted state plus what only lives in memory (for diagnostics)."""
+        return {
+            **self._data_to_save(),
+            "schedule": self._weekly,
+            "retry_at": {eid: at.isoformat() for eid, at in self._retry_at.items()},
+        }
+
     def _data_to_save(self) -> dict[str, Any]:
         return {
             "enabled": self.enabled,

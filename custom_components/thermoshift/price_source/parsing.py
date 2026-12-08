@@ -43,7 +43,10 @@ def try_parse_number(value: Any) -> float | None:
     if isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
-        number = float(value)
+        try:
+            number = float(value)
+        except OverflowError:  # an absurdly large integer
+            return None
     elif isinstance(value, str):
         try:
             number = float(value)
