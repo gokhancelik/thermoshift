@@ -195,6 +195,23 @@ GitHub release with **only** that version's changelog section below as notes.
 
 ## Changelog
 
+### v0.1.0
+
+- Peak setback: lowers each zone's setpoint during the day's most expensive
+  hours of a dynamic electricity tariff, then raises it step by step. Optional
+  pre-heat and comfort schedule.
+- Works with your own `climate` entities and any price sensor that lists
+  upcoming prices in euro.
+- Setup and options in the UI; manual changes, open windows and away presets
+  are respected.
+- Switches (enabled, observe only), strategy and peak entities, per-zone offset
+  and override entities, actions to replan, pause and resume, and a redacted
+  diagnostics download.
+- **Observe-only mode** shows what Thermoshift would do without setting any
+  thermostat.
+- Early development: little real-home use so far, savings are not measured, and
+  it should not run next to another price optimiser.
+
 ### v0.0.1
 
 - Project scaffold: integration skeleton, placeholder config flow, brand
