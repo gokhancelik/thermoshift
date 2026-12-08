@@ -56,6 +56,10 @@ if HAS_HA_FIXTURES:
     async def start(hass: HomeAssistant):
         return await hass.config_entries.flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
 
+    async def choose(hass: HomeAssistant, result, option: str):
+        assert result["type"] is FlowResultType.MENU
+        return await hass.config_entries.flow.async_configure(result["flow_id"], {"next_step_id": option})
+
     async def to_zone_step(hass: HomeAssistant):
         result = await start(hass)
         result = await hass.config_entries.flow.async_configure(result["flow_id"], {"price_entity": PRICE})
@@ -83,15 +87,16 @@ if HAS_HA_FIXTURES:
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
             {"climate_entity": LIVING, "emitter_type": "underfloor", "min_temp": 18,
-             "max_preheat_delta": 1.0, "excluded": False, "add_another": True},
+             "max_preheat_delta": 1.0, "excluded": False},
         )
+        result = await choose(hass, result, "zone")
         assert result["step_id"] == "zone" and not result.get("errors")
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"],
             {"climate_entity": STUDY, "emitter_type": "radiators", "min_temp": 17,
-             "max_preheat_delta": 1.5, "excluded": False, "window_entity": "binary_sensor.w",
-             "add_another": False},
+             "max_preheat_delta": 1.5, "excluded": False, "window_entity": "binary_sensor.w"},
         )
+        result = await choose(hass, result, "finish")
         assert result["type"] is FlowResultType.CREATE_ENTRY
         data = result["data"]
         assert data["heat_source"] == "heat_pump"
@@ -133,6 +138,7 @@ if HAS_HA_FIXTURES:
         result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
         result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
         result = await hass.config_entries.flow.async_configure(result["flow_id"], {"climate_entity": LIVING})
+        result = await choose(hass, result, "finish")
         assert result["type"] is FlowResultType.CREATE_ENTRY
         adapter = result["data"]["price_adapter"]
         assert adapter["adapter"] == "generic_list" and adapter["start_key"] == "ts"
@@ -150,8 +156,9 @@ if HAS_HA_FIXTURES:
             )
             assert result["errors"] == {"base": error}
         result = await hass.config_entries.flow.async_configure(
-            result["flow_id"], {"climate_entity": LIVING, "add_another": True}
+            result["flow_id"], {"climate_entity": LIVING}
         )
+        result = await choose(hass, result, "zone")
         result = await hass.config_entries.flow.async_configure(result["flow_id"], {"climate_entity": LIVING})
         assert result["errors"] == {"base": "zone_duplicate"}
 
@@ -281,14 +288,17 @@ if HAS_HA_FIXTURES:
         assert (calls[-1].data["entity_id"], calls[-1].data["temperature"]) == (STUDY, 21.0)
         assert len(calls) == 3  # the living room keeps its setback, no restore
 
-    async def test_finish_after_add_another(hass: HomeAssistant, env) -> None:
-        """Review finding: ticking 'add another' made finishing impossible."""
+    async def test_zone_menu_finish_or_back_out(hass: HomeAssistant, env) -> None:
+        """An unwanted "add another" must not force the user to close the dialog."""
         result = await to_zone_step(hass)
-        result = await hass.config_entries.flow.async_configure(
-            result["flow_id"], {"climate_entity": LIVING, "add_another": True}
-        )
-        assert result["step_id"] == "zone"
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {"climate_entity": LIVING})
+        assert result["type"] is FlowResultType.MENU and result["step_id"] == "zone_menu"
+        assert result["menu_options"] == ["finish", "zone"]
+        assert result["description_placeholders"]["zones"] == f"- {LIVING}"
+        result = await choose(hass, result, "zone")  # chosen by mistake
         result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+        assert result["step_id"] == "zone_menu"  # back, nothing lost
+        result = await choose(hass, result, "finish")
         assert result["type"] is FlowResultType.CREATE_ENTRY
         assert [z["climate_entity"] for z in result["data"]["zones"]] == [LIVING]
 
@@ -369,8 +379,26 @@ if HAS_HA_FIXTURES:
         )
         assert result["step_id"] == "zone_confirm"
         result = await hass.config_entries.flow.async_configure(result["flow_id"], {"confirm": True})
+        result = await choose(hass, result, "finish")
         assert result["type"] is FlowResultType.CREATE_ENTRY
         assert result["data"]["zones"][0]["climate_entity"] == "climate.floor"
+
+    async def test_declined_odd_thermostat_can_still_go_back(hass: HomeAssistant, env) -> None:
+        hass.states.async_set(LIVING, "heat", {"temperature": 21.0, "friendly_name": "Living room"})
+        result = await to_zone_step(hass)
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {"climate_entity": LIVING})
+        assert result["description_placeholders"]["zones"] == "- Living room"
+        result = await choose(hass, result, "zone")
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"climate_entity": "climate.heat_pump"}
+        )
+        assert result["step_id"] == "zone_confirm"
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {"confirm": False})
+        assert result["step_id"] == "zone"
+        # The thermostat field was cleared: back to the menu with the first zone intact.
+        result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+        result = await choose(hass, result, "finish")
+        assert [z["climate_entity"] for z in result["data"]["zones"]] == [LIVING]
 
     async def test_fahrenheit_instance_is_refused(hass: HomeAssistant) -> None:
         from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM

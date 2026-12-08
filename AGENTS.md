@@ -93,7 +93,8 @@ ends with green tests and is shippable on its own.
 - `config_flow.py` (HA glue) + `flow_helpers.py` (pure): setup = price
   sensor (detected with the HA time zone for naive times; preview; manual
   mapping when the sensor has list attributes but isn't recognised) ->
-  optional inputs -> zones. Setup refuses non-°C instances (all settings are
+  optional inputs -> zones (after each, a menu: finish or add another; never
+  make closing the dialog the way out, that discards the setup). Setup refuses non-°C instances (all settings are
   °C). Hard zone errors: duplicate, used by another entry, missing entity.
   Heuristic warnings (offline, off, no single target, target outside
   5-30 °C or max above 40 °C, i.e. maybe a heat-pump curve/flow control)

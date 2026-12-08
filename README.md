@@ -41,9 +41,9 @@ your own `climate` entities and price sensor.
    setbacks to the hours it is on. It doesn't set temperatures. Without one,
    any hour may be set back. Weather, power sensor and backup heater can be
    selected but are **not used yet**.
-3. **Zones.** Add each thermostat Thermoshift may set back. Pick room
-   thermostats only, never a control for your heat pump's heating curve or
-   flow temperature.
+3. **Zones.** Add each thermostat Thermoshift may set back. After each one,
+   choose *Add another zone* or *Finish setup*. Pick room thermostats only,
+   never a control for your heat pump's heating curve or flow temperature.
 
 Everything can be changed later under *Configure*.
 

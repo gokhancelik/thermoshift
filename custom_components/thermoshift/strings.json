@@ -44,15 +44,14 @@
       },
       "zone": {
         "title": "Add a zone",
-        "description": "A zone is one thermostat. Add every room Thermoshift may set back. After the first zone, leave the thermostat empty and submit to finish.",
+        "description": "A zone is one thermostat. Add every room Thermoshift may set back. If you already added one and don't want another, leave the thermostat empty and submit to go back.",
         "data": {
           "climate_entity": "Thermostat",
           "emitter_type": "Heat emitters",
           "min_temp": "Lowest setpoint during a setback",
           "max_preheat_delta": "Maximum pre-heat above the schedule",
           "window_entity": "Window sensor (optional)",
-          "excluded": "Never set this zone back",
-          "add_another": "Add another zone after this one"
+          "excluded": "Never set this zone back"
         },
         "data_description": {
           "climate_entity": "A room thermostat or radiator valve. Don't pick a climate entity that controls your heat pump's flow temperature or heating curve: Thermoshift only changes room setpoints.",
@@ -67,6 +66,14 @@
         "description": "Only add `{entity_id}` if it is a room thermostat or radiator valve. Leave the box unticked to go back.",
         "data": {
           "confirm": "Add it anyway"
+        }
+      },
+      "zone_menu": {
+        "title": "Zones",
+        "description": "Added so far:\n\n{zones}\n\nClosing this window before you finish discards the setup.",
+        "menu_options": {
+          "finish": "Finish setup",
+          "zone": "Add another zone"
         }
       }
     },
