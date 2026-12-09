@@ -335,3 +335,110 @@ if HAS_HA_FIXTURES:
         result = await async_get_config_entry_diagnostics(hass, entry)
         json.dumps(result)
         assert result["entry"]["data"]["price_entity"] == PRICE and "zones" not in result
+
+    # --- activity record ---------------------------------------------------------------
+
+    async def test_activity_is_recorded_and_survives_a_reload(hass: HomeAssistant, env, freezer) -> None:
+        entry, _ = env
+        sensor = eid(hass, entry, "sensor", "activity")
+        state = hass.states.get(sensor)
+        assert state.entity_id == "sensor.thermoshift_activity"
+        assert state.state == "2"
+        today = state.attributes["today"]
+        assert {e["zone"] for e in today} == {LIVING, STUDY}
+        assert all(
+            (e["status"], e["previous"], e["value"], e["observed"]) == ("setback", 21.0, 19.0, False)
+            for e in today
+        )
+        assert state.attributes["days"][-1]["adjustments"] == 2
+        # Peak time is counted between cycles (not across gaps such as a restart).
+        for minute in (15, 30, 45):
+            await tick(hass, freezer, local(3, 17, minute))
+        assert hass.states.get(sensor).attributes["days"][-1]["peak_minutes"] == 35
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+        state = hass.states.get(sensor)
+        assert state.state == "2" and state.attributes["days"][-1]["peak_minutes"] == 35
+
+    async def test_a_pending_restore_is_recorded_once(hass: HomeAssistant, env, freezer) -> None:
+        entry, calls = env
+        sensor = eid(hass, entry, "sensor", "activity")
+        await hass.services.async_call(
+            "switch", "turn_off", {"entity_id": eid(hass, entry, "switch", "enabled")}, blocking=True
+        )
+        await hass.async_block_till_done()
+        restores = lambda: [e for e in hass.states.get(sensor).attributes["today"] if e["status"] == "restore"]  # noqa: E731
+        assert len(restores()) == 2
+        written = len(calls)
+        await tick(hass, freezer, local(3, 17, 20))  # the devices haven't echoed: the restore is resent
+        assert len(calls) > written
+        assert len(restores()) == 2
+
+    async def test_a_retry_after_a_failed_write_is_recorded(hass: HomeAssistant, env, freezer) -> None:
+        from homeassistant.exceptions import HomeAssistantError
+
+        entry, _ = env
+        sensor = eid(hass, entry, "sensor", "activity")
+        attempts = []
+
+        async def flaky(call) -> None:
+            attempts.append(call.data["entity_id"])
+            if len(attempts) == 1:
+                raise HomeAssistantError("cloud timeout")
+
+        hass.services.async_register("climate", "set_temperature", flaky)
+        await hass.services.async_call(
+            "switch", "turn_off", {"entity_id": eid(hass, entry, "switch", "enabled")}, blocking=True
+        )
+        await hass.async_block_till_done()
+        restored = lambda: [e["zone"] for e in hass.states.get(sensor).attributes["today"] if e["status"] == "restore"]  # noqa: E731
+        assert len(restored()) == 1  # the failed one isn't recorded
+        await tick(hass, freezer, local(3, 17, 15))  # retried after 5 minutes
+        assert len(attempts) > 2  # the failed one is retried (the other, unechoed, is resent)
+        assert sorted(restored()) == [LIVING, STUDY]  # once each, also the resent one
+
+    async def test_adjustments_fire_events_for_the_logbook(hass: HomeAssistant, env, freezer) -> None:
+        from homeassistant.core import Event
+
+        from custom_components.thermoshift.const import EVENT_ADJUSTMENT
+        from custom_components.thermoshift.logbook import async_describe_events
+
+        events = []
+        hass.bus.async_listen(EVENT_ADJUSTMENT, events.append)
+        await tick(hass, freezer, local(3, 19))
+        assert {e.data["entity_id"] for e in events} == {LIVING, STUDY}
+        assert all((e.data["status"], e.data["value"], e.data["observed"]) == ("recovery", 19.5, False) for e in events)
+        described = {}
+        async_describe_events(hass, lambda domain, name, cb: described.update({(domain, name): cb}))
+        describe = described[(DOMAIN, EVENT_ADJUSTMENT)]
+        line = describe(events[0])
+        assert line["name"] == "Thermoshift" and line["entity_id"] in (LIVING, STUDY)
+        assert line["message"] == "set 19.5 °C (recovery, was 19.0 °C)"
+        would = describe(Event(EVENT_ADJUSTMENT, {"entity_id": LIVING, "status": "setback", "previous": None, "value": 19.0, "observed": True}))
+        assert would["message"] == "would set 19.0 °C (setback)"
+
+    async def test_observed_changes_are_recorded_without_baseline_noise(hass: HomeAssistant, env, freezer) -> None:
+        entry, calls = env
+        sensor = eid(hass, entry, "sensor", "activity")
+        await hass.services.async_call(
+            "switch", "turn_on", {"entity_id": eid(hass, entry, "switch", "observe_only")}, blocking=True
+        )
+        await hass.async_block_till_done()
+        set_thermostat(hass, LIVING, 21.0)
+        set_thermostat(hass, STUDY, 21.0)
+        await hass.async_block_till_done()
+        today = hass.states.get(sensor).attributes["today"]
+        assert [e["status"] for e in today if not e["observed"]] == ["setback", "setback", "restore", "restore"]
+        count = len(today)
+        # Someone else moves the setpoint: the baseline changes, the plan doesn't.
+        set_thermostat(hass, LIVING, 20.0)
+        await hass.async_block_till_done()
+        await tick(hass, freezer, local(3, 17, 45))
+        assert len(hass.states.get(sensor).attributes["today"]) == count
+        # The plan moves on: what it asks for is recorded, nothing is set.
+        written = len(calls)
+        await tick(hass, freezer, local(3, 19))
+        assert len(calls) == written
+        observed = [e for e in hass.states.get(sensor).attributes["today"] if e["observed"]]
+        assert {(e["zone"], e["status"]) for e in observed} == {(LIVING, "recovery"), (STUDY, "recovery")}
+        assert {(e["zone"], e["previous"], e["value"]) for e in observed} == {(LIVING, 18.0, 18.5), (STUDY, 19.0, 19.5)}

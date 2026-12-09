@@ -307,6 +307,9 @@
           "disabled": "Disabled"
         }
       },
+      "activity": {
+        "name": "Activity"
+      },
       "zone_offset": {
         "name": "{zone} offset"
       }

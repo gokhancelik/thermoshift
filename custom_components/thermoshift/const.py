@@ -6,6 +6,7 @@ from typing import Final
 
 DOMAIN: Final = "thermoshift"
 NAME: Final = "Thermoshift"
+EVENT_ADJUSTMENT: Final = "thermoshift_adjustment"  # fired for every adjustment
 
 # Heat source. The MVP only supports a full-electric heat pump; the config
 # value is stored anyway so hybrid / gas boiler can be added without a

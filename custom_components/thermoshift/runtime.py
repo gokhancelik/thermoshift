@@ -40,11 +40,12 @@ from homeassistant.helpers.event import (
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
+from .activity import STATUS_RESTORE, ActivityLog, Adjustment, activity_status
 from .comfort import comfort_windows
-from .const import CONF_START_OBSERVE_ONLY, DOMAIN
+from .const import CONF_START_OBSERVE_ONLY, DOMAIN, EVENT_ADJUSTMENT
 from .controller import ThermostatView, ZoneController, ZoneDecision, ZoneMemory, ZoneStatus
 from .persistence import deserialize_days, serialize_days
-from .planner import DayDecisions, PeakSetbackPlanner, Plan, PlanRequest, Window
+from .planner import DayDecisions, PeakSetbackPlanner, Plan, PlanRequest, StepReason, Window
 from .price_source import PriceAdapter, PriceSlot, PriceSourceError, build_adapter, read_slots
 from .settings import CONF_CLIMATE_ENTITY, CONF_ZONES, EntryConfig, ZoneConfig, parse_entry
 
@@ -61,6 +62,7 @@ COMFORT_DAYS = 3  # yesterday, today, tomorrow (whole days, see AGENTS.md)
 SERVICE_TIMEOUT = 30  # seconds
 RETRY_DELAY = timedelta(minutes=5)  # after a failed write
 REMOVED_ZONE_EXPIRY = timedelta(hours=24)  # give up restoring a removed zone
+PEAK_COUNT_MAX_GAP = timedelta(minutes=20)  # longer gaps (restart) aren't counted as peak time
 # Thermostat attributes that matter to the controller (others, like the
 # current temperature, change constantly and don't need a new cycle).
 RELEVANT_CLIMATE_ATTRS = (ATTR_TEMPERATURE, "min_temp", "max_temp", "target_temp_step", "preset_mode")
@@ -120,6 +122,11 @@ class ThermoshiftRuntime:
         self.plan: Plan | None = None
         self.enabled = True
         self.observe_only = False
+        self.activity = ActivityLog()
+        # Observing: zone -> (plan status, plan offset, effective offset) last seen.
+        self._would: dict[str, tuple[Any, float | None, float]] = {}
+        self._failed_write: set[str] = set()  # zones whose last write attempt failed
+        self._peak_counted: tuple[datetime, bool] | None = None  # last cycle and whether it was in a peak
         self.price_error: str | None = None
         self._price_error_since: datetime | None = None
         self._days: DayDecisions | None = None
@@ -259,6 +266,8 @@ class ThermoshiftRuntime:
             # automations; ``enabled`` only gates what zones do.
             await self._async_replan(now)
         step = self.plan.step_at(now) if self.plan else None
+        if not restore:
+            self._count_peak_time(now, step)
         self._update_issue(now, enabled)
 
         for zone in self.config.zones:
@@ -322,6 +331,7 @@ class ThermoshiftRuntime:
             return True  # back on its own setpoint already
         if await self._async_write(entity_id, value):
             self._retry_at.pop(entity_id, None)
+            self._record(Adjustment(now, entity_id, STATUS_RESTORE, view.target, value))
             return True
         self._retry_at[entity_id] = now + RETRY_DELAY
         return False
@@ -354,19 +364,76 @@ class ThermoshiftRuntime:
             value = controller.restore_value(view)
             if value is not None:
                 decision = ZoneDecision(ZoneStatus.DISABLED, write=value, desired=value, baseline=value)
-        self.decisions[entity_id] = controller.preview(view, step, now) if observing else decision
+        if observing:
+            preview = controller.preview(view, step, now)
+            self.decisions[entity_id] = preview
+            self._record_would(now, entity_id, preview, step)
+        else:
+            self.decisions[entity_id] = decision
+            self._would.pop(entity_id, None)
         if decision.write is None:
             return
         retry_at = self._retry_at.get(entity_id)
         if retry_at is not None and now < retry_at and not restore:
             return
+        memory = controller.memory
+        resend = (  # the same value, sent before and still waiting for the device: not a new change
+            memory.write_from is not None
+            and memory.last_written is not None
+            and abs(memory.last_written - decision.write) < 0.01
+            and entity_id not in self._failed_write  # the earlier attempt failed: this one is the change
+        )
         if await self._async_write(entity_id, decision.write):
             self._retry_at.pop(entity_id, None)
+            self._failed_write.discard(entity_id)
             controller.record_write(decision.write, now, previous=view.target)
+            if not resend:
+                self._record(Adjustment(
+                    now, entity_id, activity_status(decision.status.value), view.target, decision.write
+                ))
         else:
             # The device may still apply it (slow cloud calls): keep it pending.
             controller.record_failed_write(decision.write, now, previous=view.target)
+            self._failed_write.add(entity_id)
             self._retry_at[entity_id] = now + RETRY_DELAY
+
+    def _record(self, adjustment: Adjustment) -> None:
+        self.activity.add(adjustment, self.tz)
+        self.hass.bus.async_fire(
+            EVENT_ADJUSTMENT,
+            {
+                ATTR_ENTITY_ID: adjustment.zone,
+                "status": adjustment.status,
+                "previous": adjustment.previous,
+                "value": adjustment.value,
+                "observed": adjustment.observed,
+            },
+        )
+
+    def _record_would(self, now: datetime, entity_id: str, preview: ZoneDecision, step: Any) -> None:
+        """Observing: record each change of the plan (not a baseline move that only
+        shifts the effective offset, e.g. through the floor)."""
+        if preview.desired is None or preview.baseline is None or preview.status is ZoneStatus.INACTIVE:
+            self._would.pop(entity_id, None)  # nothing to compare when it comes back
+            return
+        key = (preview.status, step.offset if step is not None else None)
+        last = self._would.get(entity_id)
+        self._would[entity_id] = (*key, preview.offset)
+        if last is None or last[:2] == key:
+            return
+        previous = preview.baseline + last[2]
+        if abs(previous - preview.desired) > 0.01:
+            self._record(Adjustment(
+                now, entity_id, activity_status(preview.status.value), previous, preview.desired, observed=True
+            ))
+
+    def _count_peak_time(self, now: datetime, step: Any) -> None:
+        """Minutes per local day in a peak: each interval between cycles counts
+        if the plan was in a peak at its start (gaps like a restart don't)."""
+        last = self._peak_counted
+        self._peak_counted = (now, step is not None and step.reason is StepReason.PEAK)
+        if last is not None and last[1] and timedelta(0) < now - last[0] <= PEAK_COUNT_MAX_GAP:
+            self.activity.add_peak_span(last[0], now, self.tz)
 
     def _read_prices(self, now: datetime) -> list[PriceSlot] | None:
         if self.adapter is None or not self.config.price_entity:
@@ -456,9 +523,11 @@ class ThermoshiftRuntime:
         }
 
     def _data_to_save(self) -> dict[str, Any]:
+        self.activity.prune(dt_util.utcnow(), self.tz)
         return {
             "enabled": self.enabled,
             "observe_only": self.observe_only,
+            "activity": self.activity.to_dict(),
             "planner_key": self.config.planner_key,
             "days": serialize_days(self._days or {}),
             "zones": {eid: c.memory.to_dict() for eid, c in self.zones.items()},
@@ -474,6 +543,7 @@ class ThermoshiftRuntime:
         self.observe_only = bool(
             data.get("observe_only", self.entry.data.get(CONF_START_OBSERVE_ONLY, False))
         )
+        self.activity = ActivityLog.from_dict(data.get("activity"))
         if data.get("planner_key") == self.config.planner_key:
             self._days = deserialize_days(data.get("days"))  # options unchanged
         for entity_id, raw in (data.get("zones") or {}).items():

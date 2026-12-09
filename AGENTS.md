@@ -126,6 +126,16 @@ ends with green tests and is shippable on its own.
   values. Disabled wins over observing. Setup can finish observing
   (`entry.data[start_observe_only]`, only the default until the Store has the
   switch state), so nothing is ever written first.
+- Activity (`activity.py`, pure): `ActivityLog` of `Adjustment`s (real writes,
+  recorded after a successful write; in observe mode a record per change of
+  the plan's step, `observed=True`; resends of a pending write aren't
+  recorded) plus per-day counts and plan peak minutes per local day (an
+  interval counts if the plan was in a peak at its start; gaps over 20 min,
+  e.g. restarts, aren't counted; split at local midnight). Kept 35 days; the
+  entries (detail) are capped at 1000 but the counts aren't. In the Store (`activity`, tolerant loading); each adjustment also
+  fires `thermoshift_adjustment` (`logbook.py` describes it). The activity
+  sensor carries today's entries and a 30-day summary (unrecorded attributes);
+  the dashboard card reads that.
 - Services (`services.py`, registered by the first loaded entry, removed
   with the last): `replan`,
   `pause_zone` (climate entities + duration: back to the zone's own setpoint,

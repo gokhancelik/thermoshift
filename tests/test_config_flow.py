@@ -287,6 +287,8 @@ if HAS_HA_FIXTURES:
         await hass.async_block_till_done()
         assert (calls[-1].data["entity_id"], calls[-1].data["temperature"]) == (STUDY, 21.0)
         assert len(calls) == 3  # the living room keeps its setback, no restore
+        recorded = entry.runtime_data.activity.entries
+        assert [(e.zone, e.status, e.value) for e in recorded if e.status == "restore"] == [(STUDY, "restore", 21.0)]
 
     async def test_zone_menu_finish_or_back_out(hass: HomeAssistant, env) -> None:
         """An unwanted "add another" must not force the user to close the dialog."""

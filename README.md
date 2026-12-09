@@ -137,6 +137,7 @@ check it by hand.
 | `switch.thermoshift_enabled` | Off: every zone goes back to its own setpoint. |
 | `switch.thermoshift_observe_only` | On: show what it would do without setting thermostats. |
 | `sensor.thermoshift_strategy` | `normal`, `setback`, `recovery`, `preheat`, `fallback` (no prices) or `disabled`. Attributes: next peak, `observe_only` and the `plan` for 24 hours. |
+| `sensor.thermoshift_activity` | Number of adjustments today (real, and in observe-only mode also what the plan asked for). Attributes: `today` (every adjustment) and `days` (the last 30 days). See [Activity](#activity). |
 | `binary_sensor.thermoshift_peak_active` | On during a peak window, also while Thermoshift is switched off. |
 | `sensor.thermoshift_<zone>_offset` | Offset from the zone's own setpoint, with status and target as attributes. |
 | `binary_sensor.thermoshift_<zone>_manual_override` | On while a manual change is being respected. |
@@ -157,6 +158,30 @@ automation:
         target:
           entity_id: switch.dishwasher
 ```
+
+## Activity
+
+Thermoshift keeps a record of what it did, for about five weeks, and it
+survives restarts. In observe-only mode the record holds what it **would** have
+set.
+
+- **Logbook:** every setpoint change appears on the thermostat's logbook page
+  and in the Home Assistant logbook, for example *Thermoshift set 19.0 °C
+  (setback, was 21.0 °C)*. It is also an event, `thermoshift_adjustment`, that
+  automations can use.
+- **`sensor.thermoshift_activity`:** `today` lists each adjustment (time,
+  thermostat, `setback`, `recovery`, `preheat`, `normal` (back to the schedule),
+  `fallback`, `excluded` or `restore`, old and new setpoint, and `observed`); `days` has, for each of the last 30 days, the
+  number of adjustments and the minutes the plan was in a peak (counted per
+  cycle, so approximate). These attributes are not stored in the recorder's
+  history.
+- In observe-only mode an entry is added when what the plan asks for changes,
+  not when someone else moves a setpoint. Taking back an earlier setback is a
+  real change and is recorded as such. Only changes seen while Thermoshift runs
+  are recorded.
+- A write that failed is not recorded (its successful retry is, unless Home
+  Assistant restarted in between), and neither is a repeat of a write that the
+  device hasn't confirmed yet.
 
 ## Actions
 

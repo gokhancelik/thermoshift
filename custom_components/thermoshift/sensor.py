@@ -8,7 +8,7 @@ from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, Sen
 from homeassistant.const import UnitOfTemperature
 from homeassistant.util import dt as dt_util
 
-from .entity import KEY_STRATEGY, KEY_ZONE_OFFSET, ThermoshiftEntity
+from .entity import KEY_ACTIVITY, KEY_STRATEGY, KEY_ZONE_OFFSET, ThermoshiftEntity
 from .views import (
     STRATEGIES,
     next_window,
@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
     runtime = entry.runtime_data
-    entities: list[SensorEntity] = [StrategySensor(runtime, KEY_STRATEGY)]
+    entities: list[SensorEntity] = [StrategySensor(runtime, KEY_STRATEGY), ActivitySensor(runtime, KEY_ACTIVITY)]
     entities += [ZoneOffsetSensor(runtime, KEY_ZONE_OFFSET, zone) for zone in runtime.zones]
     async_add_entities(entities)
 
@@ -52,6 +52,26 @@ class StrategySensor(ThermoshiftEntity, SensorEntity):
             "next_peak_start": peak.start.isoformat() if peak else None,
             "next_peak_end": peak.end.isoformat() if peak else None,
             "plan": plan_attribute(runtime.plan, now),
+        }
+
+
+class ActivitySensor(ThermoshiftEntity, SensorEntity):
+    """How many adjustments today; the record itself is in the attributes."""
+
+    _unrecorded_attributes = frozenset({"today", "days"})
+
+    @property
+    def native_value(self) -> int:
+        runtime = self.runtime
+        return runtime.activity.count_today(dt_util.utcnow(), runtime.tz)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        runtime, now = self.runtime, dt_util.utcnow()
+        return {
+            "observe_only": runtime.observe_only,
+            "today": runtime.activity.today(now, runtime.tz),
+            "days": runtime.activity.days(now, runtime.tz),
         }
 
 
