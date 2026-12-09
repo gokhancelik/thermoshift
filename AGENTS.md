@@ -205,6 +205,14 @@ GitHub release with **only** that version's changelog section below as notes.
 
 ## Changelog
 
+### v0.2.0
+
+- **Activity record:** every setpoint change Thermoshift makes (or, in
+  observe-only mode, would make) is recorded with its zone, status, previous
+  and new value, and shown in the Home Assistant logbook.
+- New `Activity` sensor: today's adjustments and a 30-day summary (changes and
+  peak hours per day), kept across restarts.
+
 ### v0.1.0
 
 - Peak setback: lowers each zone's setpoint during the day's most expensive
